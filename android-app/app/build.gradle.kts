@@ -1,0 +1,63 @@
+import java.util.Base64
+
+plugins {
+    id("com.android.application")
+}
+
+fun readShowerSecrets(): Pair<String, String> {
+    val interceptorFile = rootProject.file("../local-artifacts/decompiled/clean-src/com/qiekj/user/http/interceptor/HeadInterceptor.java")
+    if (!interceptorFile.exists()) {
+        throw GradleException("缺少签名密钥来源文件: ${interceptorFile.absolutePath}")
+    }
+    val src = interceptorFile.readText(Charsets.UTF_8)
+    val loc = Regex("LOCATION_SECRET\\s*=\\s*\"([^\"]+)\"").find(src)?.groupValues?.get(1)
+        ?: throw GradleException("未能解析 LOCATION_SECRET")
+    val b64 = Regex("Base64\\.decode\\(\"([^\"]+)\",\\s*0\\)").find(src)?.groupValues?.get(1)
+        ?: throw GradleException("未能解析 Base64 密钥常量")
+    val secret = String(Base64.getDecoder().decode(b64), Charsets.UTF_8)
+    return Pair(secret, loc)
+}
+
+val secrets = readShowerSecrets()
+
+android {
+    namespace = "com.lite.shower"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.lite.shower"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0"
+
+        buildConfigField("String", "API_SECRET", "\"${secrets.first}\"")
+        buildConfigField("String", "LOCATION_SECRET", "\"${secrets.second}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.activity:activity:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+
+    implementation("androidx.camera:camera-core:1.4.1")
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+
+    implementation("androidx.webkit:webkit:1.12.1")
+}

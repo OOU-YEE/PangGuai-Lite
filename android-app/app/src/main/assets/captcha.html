@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>安全验证</title>
+<script>
+window.AliyunCaptchaConfig = { region: "cn", prefix: "90dsv7" };
+</script>
+<script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
+<style>
+body { font-family: sans-serif; padding: 24px 16px; background: #f6f7f9; color: #222; text-align: center; }
+button { padding: 12px 28px; font-size: 16px; background: #1B6EF3; color: #fff; border: none; border-radius: 8px; }
+#status { margin-top: 16px; font-size: 14px; color: #666; }
+</style>
+</head>
+<body>
+<h3>完成滑块验证后发送短信</h3>
+<div id="captcha-element"></div>
+<button id="captcha-button" type="button">点击进行滑块验证</button>
+<div id="status">滑块弹窗会自动出现；若未出现请点击上方按钮</div>
+<script>
+var started = false;
+function startCaptcha() {
+  if (typeof window.initAliyunCaptcha !== "function") {
+    document.getElementById("status").innerText = "滑块脚本加载失败，请检查网络后关闭重试";
+    return;
+  }
+  window.initAliyunCaptcha({
+    SceneId: "1vll7svy",
+    mode: "popup",
+    element: "#captcha-element",
+    button: "#captcha-button",
+    language: "cn",
+    timeout: 15000,
+    success: function(param) {
+      if (started) return;
+      started = true;
+      window.AndroidCaptcha.onSuccess(param);
+    },
+    fail: function() {},
+    getInstance: function(inst) {
+      setTimeout(function() { try { if (inst && inst.show) inst.show(); } catch (e) {} }, 200);
+    },
+    onError: function(err) {
+      document.getElementById("status").innerText = "滑块错误: " + ((err && err.msg) || "未知");
+    }
+  });
+}
+window.addEventListener("load", function() { setTimeout(startCaptcha, 300); });
+</script>
+</body>
+</html>
