@@ -46,14 +46,27 @@ object CaptchaDialog {
         private set
 
     @Volatile
-    private var activeBridgeInvoker: ((String) -> Unit)? = null
+    var lastStatusTextForTest: String = ""
+        private set
+
+    @Volatile
+    var staleSuccessCountForTest: Int = 0
+        private set
+
+    @Volatile
+    private var activeBridgeInvoker: DebugBridgeEntry? = null
+
+    private class DebugBridgeEntry(
+        val owner: CaptchaSession,
+        val invoke: (String) -> Unit
+    )
 
     private fun isDebugHookEnabled(): Boolean = BuildConfig.DEBUG
 
     /** 仅供同进程 debug 测试广播调用，用于验证 Bridge 回调分发；release 不触发。 */
     fun debugInvokeBridgeActionForTest(action: String) {
         if (!isDebugHookEnabled()) return
-        activeBridgeInvoker?.invoke(action)
+        activeBridgeInvoker?.invoke?.invoke(action)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -129,6 +142,12 @@ object CaptchaDialog {
             s.addSlotView(tv, 8)
             s.setButtons("取消验证", "重试加载滑块", { cancelAndClose() }, { retryLoad() }, rightType = BtnType.PRIMARY)
             s.rightButton?.visibility = View.GONE
+            if (isDebugHookEnabled()) lastStatusTextForTest = "正在加载滑块…"
+        }
+
+        private fun setStatus(text: String) {
+            if (isDebugHookEnabled()) lastStatusTextForTest = text
+            statusView?.text = text
         }
 
         private fun webViewHeightDp(): Int {
@@ -138,6 +157,7 @@ object CaptchaDialog {
 
         private fun renderFailureContent(s: ModalShellView, message: String) {
             destroyWebView()
+            statusView = null
             s.slotContainer.removeAllViews()
             val card = UiCards.textCard(context, "滑块脚本加载失败", message).apply { tag = "captcha_failure_card" }
             s.addSlotView(card)
@@ -172,6 +192,8 @@ object CaptchaDialog {
                         "onReceivedError isMainFrame=${request.isForMainFrame} code=${error.errorCode} " +
                             "msg=${error.description} url=${request.url}"
                     )
+                    // W3 防御性保留：loadDataWithBaseURL 下主 frame 为 data 文档、无网络失败面，此分支实际不可达；
+                    // 真实失败由脚本 typeof 检查 / onError 桥 / 15s 加载超时覆盖。
                     if (closed || finishedResult || generation != currentGen) return
                     if (!Phase4Logic.shouldHandleCaptchaWebResourceError(request.isForMainFrame)) return
                     mainHandler.post {
@@ -189,8 +211,30 @@ object CaptchaDialog {
             class Bridge {
                 @JavascriptInterface
                 fun onSuccess(param: String) {
-                    wv.post {
-                        if (closed || generation != currentGen || param.isBlank()) return@post
+                    mainHandler.post {
+                        if (closed || finishedResult) return@post
+                        if (statusView == null) return@post
+                        if (!Phase4Logic.shouldAcceptCaptchaSuccessParam(param)) {
+                            if (generation == currentGen && webView === wv) {
+                                Log.i(TAG, "D1_BLANK_PARAM gen=$currentGen")
+                                setStatus(Phase4Logic.CAPTCHA_BLANK_VERIFY_MESSAGE)
+                                // X3：拒收时复位 JS started 闩，避免 JS 闩与 Kotlin isBlank 谓词差异导致后续重拖被吞
+                                try { wv.evaluateJavascript(Phase4Logic.CAPTCHA_RESET_JS_LATCH_SCRIPT, null) } catch (_: Exception) {}
+                                shell?.rightButton?.visibility = View.VISIBLE
+                            }
+                            return@post
+                        }
+                        if (generation != currentGen || webView !== wv) {
+                            // X1 兜底：stale 非空结果仅在 02 正常态提示；03 失败态（statusView==null）直接丢弃。
+                            // inFailureState 取真实状态而非硬编码，谓词与早退守卫双保险（N3）。
+                            if (Phase4Logic.shouldNotifyStaleCaptchaSuccess(inFailureState = statusView == null)) {
+                                Log.w(TAG, "D1_STALE_SUCCESS gen=$currentGen current=$generation")
+                                if (isDebugHookEnabled()) staleSuccessCountForTest++
+                                setStatus(Phase4Logic.CAPTCHA_STALE_SUCCESS_MESSAGE)
+                                if (isDebugHookEnabled()) Log.i(TAG, "D1_STALE_STATUS_APPLIED status=$lastStatusTextForTest")
+                            }
+                            return@post
+                        }
                         finishedResult = true
                         val cb = onResult
                         closeInternal()
@@ -199,26 +243,38 @@ object CaptchaDialog {
                 }
 
                 @JavascriptInterface
+                fun onShowError(msg: String) {
+                    mainHandler.post {
+                        if (closed || generation != currentGen || finishedResult || statusView == null) return@post
+                        Log.w(TAG, "D1_SHOW_ERROR gen=$currentGen msg=$msg")
+                        setStatus(msg.ifBlank { Phase4Logic.CAPTCHA_SHOW_FAIL_MESSAGE })
+                        shell?.rightButton?.visibility = View.VISIBLE
+                    }
+                }
+
+                @JavascriptInterface
                 fun onReady() {
-                    wv.post {
+                    mainHandler.post {
                         if (closed || generation != currentGen) return@post
                         Log.i(TAG, "D1_READY gen=$currentGen")
                         waitingScript = false
-                        statusView?.text = "滑块已就绪，请拖动完成验证"
+                        setStatus("滑块已就绪，请拖动完成验证")
+                        shell?.rightButton?.visibility = View.VISIBLE
                     }
                 }
 
                 @JavascriptInterface
                 fun onFail() {
-                    wv.post {
+                    mainHandler.post {
                         if (closed || generation != currentGen) return@post
-                        statusView?.text = "本次验证未通过，请重新拖动滑块或点击验证按钮"
+                        setStatus("本次验证未通过，请重新拖动滑块或点击验证按钮")
+                        shell?.rightButton?.visibility = View.VISIBLE
                     }
                 }
 
                 @JavascriptInterface
                 fun onError(msg: String) {
-                    wv.post {
+                    mainHandler.post {
                         if (closed || generation != currentGen || finishedResult) return@post
                         Log.w(TAG, "D1_SCRIPT_ERROR gen=$currentGen msg=$msg")
                         enterFailure(msg.ifBlank { "滑块脚本加载或初始化失败，请检查网络后重试。" })
@@ -227,25 +283,55 @@ object CaptchaDialog {
 
                 @JavascriptInterface
                 fun onClose(reason: String) {
-                    wv.post {
+                    mainHandler.post {
                         if (closed || generation != currentGen || finishedResult) return@post
                         Log.i(TAG, "D1_CLOSE reason=$reason")
                         waitingScript = false
-                        statusView?.text = Phase4Logic.captchaClosedStatusMessage(reason)
+                        setStatus(Phase4Logic.captchaClosedStatusMessage(reason))
+                        shell?.rightButton?.visibility = View.VISIBLE
                     }
                 }
             }
-            wv.addJavascriptInterface(Bridge(), "AndroidCaptcha")
+            val bridgeInstance = Bridge()
+            wv.addJavascriptInterface(bridgeInstance, "AndroidCaptcha")
             if (isDebugHookEnabled()) {
-                activeBridgeInvoker = { action ->
+                val entry = DebugBridgeEntry(this@CaptchaSession) { action ->
                     mainHandler.post {
+                        // N2：direct_* 直调生产 Bridge（不经 evaluateJavascript/webView 前置守卫），
+                        // 用于 03 态（webView==null）实证生产桥守卫本身，而非 debug 分发守卫。
+                        if (action.startsWith("direct_")) {
+                            if (closed) return@post
+                            Log.i(TAG, "D1_DEBUG_BRIDGE_DISPATCH action=$action gen=$currentGen")
+                            when (action) {
+                                "direct_fail" -> bridgeInstance.onFail()
+                                "direct_close" -> bridgeInstance.onClose("userDismiss")
+                                "direct_success" -> bridgeInstance.onSuccess("debug-direct-verify-param")
+                                "direct_blank_success" -> bridgeInstance.onSuccess("")
+                                "direct_error" -> bridgeInstance.onError("debug direct script error")
+                            }
+                            return@post
+                        }
+                        if (closed || generation != currentGen || webView !== wv) return@post
+                        Log.i(TAG, "D1_DEBUG_BRIDGE_DISPATCH action=$action gen=$currentGen")
                         when (action) {
                             "fail" -> wv.evaluateJavascript("window.AndroidCaptcha && AndroidCaptcha.onFail();", null)
+                            "blank_success" -> wv.evaluateJavascript("window.AndroidCaptcha && AndroidCaptcha.onSuccess('');", null)
+                            "success" -> wv.evaluateJavascript("window.AndroidCaptcha && AndroidCaptcha.onSuccess('debug-followup-verify-param');", null)
                             "error" -> wv.evaluateJavascript("window.AndroidCaptcha && AndroidCaptcha.onError('debug injected script error');", null)
                             "close" -> wv.evaluateJavascript("window.AndroidCaptcha && AndroidCaptcha.onClose('userDismiss');", null)
+                            "show_error" -> wv.evaluateJavascript("window.AndroidCaptcha && AndroidCaptcha.onShowError('滑块弹窗打开失败，请点击重试');", null)
+                            "js_set_started_true" -> wv.evaluateJavascript("try{started=true;}catch(e){}", null)
+                            // X1 确定性竞态：旧实例先调真实 onSuccess 把任务排到 mainHandler，紧接着同步 retryLoad() 递增 generation 并销毁旧 wv
+                            // （mainHandler 不会被旧 wv.destroy 清空队列，旧闭包稍后执行时 generation != currentGen，走真实 stale 分支）
+                            "race_stale_pair" -> {
+                                bridgeInstance.onSuccess("stale-verify-param-in-flight")
+                                retryLoad()
+                            }
+                            "force_real_enter_failure" -> enterFailure("debug 触发 enterFailure 验证守卫")
                         }
                     }
                 }
+                activeBridgeInvoker = entry
             }
             webView = wv
             (shell?.slotContainer?.findViewWithTag<View>("captcha_webview_slot") as? FrameLayout)?.let { holder ->
@@ -310,7 +396,9 @@ object CaptchaDialog {
         }
 
         private fun enterFailure(message: String) {
-            if (closed || finishedResult) return
+            if (closed || finishedResult || statusView == null) return
+            generation++
+            waitingScript = false
             val s = shell ?: return
             s.configureShell("安全验证", showCloseButton = false)
             renderFailureContent(s, message)
@@ -326,7 +414,7 @@ object CaptchaDialog {
         private fun closeInternal() {
             if (closed) return
             closed = true
-            activeBridgeInvoker = null
+            if (isDebugHookEnabled() && activeBridgeInvoker?.owner === this) activeBridgeInvoker = null
             mainHandler.removeCallbacks(timeoutRunnable)
             themeListener?.let { ThemeManager.removeOnPaletteChangedListener(it) }
             themeListener = null
@@ -335,6 +423,7 @@ object CaptchaDialog {
         }
 
         private fun destroyWebView() {
+            if (isDebugHookEnabled() && activeBridgeInvoker?.owner === this) activeBridgeInvoker = null
             val wv = webView ?: return
             webView = null
             try { wv.stopLoading() } catch (_: Exception) {}

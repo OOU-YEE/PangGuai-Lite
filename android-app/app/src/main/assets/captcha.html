@@ -9,7 +9,6 @@ window.AliyunCaptchaConfig = { region: "cn", prefix: "90dsv7" };
 </script>
 <script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
 <style>
-:root { --cap-brand: #22201D; --cap-on-brand: #FFFFFF; --cap-bg: #FFFFFF; --cap-text: #5E5B55; }
 body { font-family: sans-serif; padding: 8px 4px; margin: 0; background: var(--cap-bg); color: var(--cap-text); text-align: center; }
 button { padding: 12px 24px; font-size: 15px; background: var(--cap-brand); color: var(--cap-on-brand); border: none; border-radius: 12px; }
 #status { margin-top: 12px; font-size: 13px; color: var(--cap-text); }
@@ -48,6 +47,10 @@ function startCaptcha() {
       rem: computeRem(),
       success: function(param) {
         if (started) return;
+        if (!param || !String(param).trim()) {
+          try { window.AndroidCaptcha.onFail(); } catch (e) {}
+          return;
+        }
         started = true;
         window.AndroidCaptcha.onSuccess(param);
       },
@@ -57,7 +60,17 @@ function startCaptcha() {
       getInstance: function(inst) {
         captchaInstance = inst;
         try { window.AndroidCaptcha.onReady(); } catch (e) {}
-        setTimeout(function() { try { if (inst && inst.show) inst.show(); } catch (e) {} }, 200);
+        setTimeout(function() {
+          if (!inst || typeof inst.show !== "function") {
+            try { window.AndroidCaptcha.onShowError("滑块弹窗打开失败，请点击重试"); } catch (e0) {}
+            return;
+          }
+          try {
+            inst.show();
+          } catch (e) {
+            try { window.AndroidCaptcha.onShowError("滑块弹窗打开失败，请点击重试"); } catch (e2) {}
+          }
+        }, 200);
       },
       onError: function(err) {
         reportScriptError((err && err.msg) ? err.msg : "滑块初始化错误");

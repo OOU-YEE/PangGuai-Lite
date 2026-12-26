@@ -10,6 +10,10 @@ import com.lite.shower.session.SessionState
 object Phase4Logic {
     const val SMS_COOLDOWN_MS: Long = 60_000L
     const val CAPTCHA_LOAD_TIMEOUT_MS: Long = 15_000L
+    const val CAPTCHA_BLANK_VERIFY_MESSAGE: String = "本次验证未通过，请重新拖动滑块或点击验证按钮"
+    const val CAPTCHA_STALE_SUCCESS_MESSAGE: String = "结果已失效，请重新完成滑块"
+    const val CAPTCHA_SHOW_FAIL_MESSAGE: String = "滑块弹窗打开失败，请点击重试"
+    const val CAPTCHA_RESET_JS_LATCH_SCRIPT: String = "try{started=false;}catch(e){}"
 
     fun isValidPhone(phone: String): Boolean = Regex("^1\\d{10}$").matches(phone.trim())
 
@@ -50,7 +54,16 @@ object Phase4Logic {
     /** V1-b：onReceivedError 对齐原 App，仅主 frame 失败进 03，子资源交脚本 onError 与 15s 超时。 */
     fun shouldHandleCaptchaWebResourceError(isForMainFrame: Boolean): Boolean = isForMainFrame
 
-    /** V1-c：对齐原 App rem 公式——pageWidth <= 360 时 Math.floor(pageWidth / 360 * 100) / 100，否则 1。 */
+    /** W1：仅非空 validate param 允许结束 D1 并回调成功；空串/空白串留在 D1 提示重试。 */
+    fun shouldAcceptCaptchaSuccessParam(param: String): Boolean = param.isNotBlank()
+
+    /** X1：stale 非空成功回调仅在 02 正常态（非 03 失败态）提示用户；03 失败态已有 03 卡片，直接丢弃。 */
+    fun shouldNotifyStaleCaptchaSuccess(inFailureState: Boolean): Boolean = !inFailureState
+
+    /**
+     * V1-c：对齐原 App rem 公式——pageWidth <= 360 时 Math.floor(pageWidth / 360 * 100) / 100，否则 1。
+     * 规格镜像，运行时以 captcha.html computeRem 为准，由漂移守卫测试锁定。
+     */
     fun captchaRemScale(pageWidthPx: Float): Float =
         if (pageWidthPx > 0f && pageWidthPx <= 360f) {
             (kotlin.math.floor(pageWidthPx / 360f * 100f) / 100f).coerceAtMost(1f)
@@ -77,8 +90,7 @@ object Phase4Logic {
         val styleTag =
             "<style id=\"cap-palette-vars\">:root{--cap-brand:$brandHex;--cap-on-brand:$onBrandHex;" +
                 "--cap-bg:$bgHex;--cap-text:$textHex;}</style>"
-        val lower = rawHtml.lowercase()
-        val idx = lower.lastIndexOf("</head>")
+        val idx = rawHtml.lastIndexOf("</head>", ignoreCase = true)
         return if (idx >= 0) {
             rawHtml.substring(0, idx) + styleTag + rawHtml.substring(idx)
         } else {

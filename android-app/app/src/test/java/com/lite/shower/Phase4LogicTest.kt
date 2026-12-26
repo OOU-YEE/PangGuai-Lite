@@ -101,6 +101,66 @@ class Phase4LogicTest {
         assertTrue(lightDoc.indexOf("cap-palette-vars") < lightDoc.indexOf("</head>"))
         assertTrue(darkDoc.contains("--cap-brand:#F0EFEA") && darkDoc.contains("--cap-bg:#1C1C1C"))
         assertFalse(darkDoc.contains("--cap-brand:#22201D"))
+
+        // V2 W1：空 validate 不通过，仅非空 validate 可结束 D1
+        assertFalse(Phase4Logic.shouldAcceptCaptchaSuccessParam(""))
+        assertFalse(Phase4Logic.shouldAcceptCaptchaSuccessParam("   \n\t"))
+        assertTrue(Phase4Logic.shouldAcceptCaptchaSuccessParam("param-ok"))
+        // V3 X4：blank 文案与 onFail 一致，指向重开入口
+        assertEquals("本次验证未通过，请重新拖动滑块或点击验证按钮", Phase4Logic.CAPTCHA_BLANK_VERIFY_MESSAGE)
+
+        // V3 X1/X3/X5：stale 非空提示口径、JS 闩重置脚本与 show 失败专用文案
+        assertEquals("结果已失效，请重新完成滑块", Phase4Logic.CAPTCHA_STALE_SUCCESS_MESSAGE)
+        assertTrue(Phase4Logic.shouldNotifyStaleCaptchaSuccess(inFailureState = false))
+        assertFalse(Phase4Logic.shouldNotifyStaleCaptchaSuccess(inFailureState = true))
+        assertEquals("try{started=false;}catch(e){}", Phase4Logic.CAPTCHA_RESET_JS_LATCH_SCRIPT)
+        assertEquals("滑块弹窗打开失败，请点击重试", Phase4Logic.CAPTCHA_SHOW_FAIL_MESSAGE)
+
+        // V2 W4：ignoreCase 匹配 </HEAD> 与 </HeAd>，且前缀含 Unicode 变长小写字符 İ 时插入索引不偏移
+        val mixedHead = "<html><head><meta charset=\"utf-8\">İTitle</HeAd><body>SceneId</body></html>"
+        val mixedDoc = Phase4Logic.buildCaptchaHtmlDocument(mixedHead, "#111111", "#FFFFFF", "#FFFFFF", "#333333")
+        val expectedMixedIdx = mixedHead.indexOf("</HeAd>", ignoreCase = true)
+        val insertedTag = "<style id=\"cap-palette-vars\">"
+        assertEquals(expectedMixedIdx, mixedDoc.indexOf(insertedTag))
+        val fullStyleStart = mixedDoc.indexOf(insertedTag)
+        val fullStyleEnd = mixedDoc.indexOf("</style>", fullStyleStart) + "</style>".length
+        assertTrue(fullStyleEnd > fullStyleStart)
+        assertEquals(mixedHead, mixedDoc.removeRange(fullStyleStart, fullStyleEnd))
+        val noHead = Phase4Logic.buildCaptchaHtmlDocument("<body>İ</body>", "#111111", "#FFFFFF", "#FFFFFF", "#333333")
+        assertTrue(noHead.endsWith("</style>"))
+        assertTrue(noHead.startsWith("<body>İ</body>"))
+
+        // V2 W5/W6/W1-JS：读取 captcha.html 资产做 computeRem 漂移守卫与关键结构断言
+        // N6：向上查找仅在仓库标记目录（含 .git 或 android-app/）内取候选，避免 latch 到仓库外同名资产
+        var searchDir: java.io.File? = java.io.File(System.getProperty("user.dir")).canonicalFile
+        var foundAsset: java.io.File? = null
+        while (searchDir != null && foundAsset == null) {
+            val isRepoMarker = java.io.File(searchDir, ".git").exists() ||
+                java.io.File(searchDir, "android-app").isDirectory
+            if (isRepoMarker) {
+                val c1 = java.io.File(searchDir, "android-app/app/src/main/assets/captcha.html")
+                val c2 = java.io.File(searchDir, "app/src/main/assets/captcha.html")
+                val c3 = java.io.File(searchDir, "src/main/assets/captcha.html")
+                foundAsset = listOf(c1, c2, c3).firstOrNull { it.isFile }
+            }
+            searchDir = searchDir?.parentFile
+        }
+        val assetFile = foundAsset ?: error("captcha.html asset not found walking up from user.dir=${System.getProperty("user.dir")}")
+        val assetHtml = assetFile.readText(Charsets.UTF_8)
+        assertTrue(assetHtml.contains("function computeRem()"))
+        // N5：rem 公式守卫改空白容忍正则，良性重排不再假失败、语义漂移仍被锁
+        assertTrue(Regex("pageWidth\\s*<=\\s*360").containsMatchIn(assetHtml))
+        assertTrue(Regex("Math\\.floor\\(\\s*pageWidth\\s*/\\s*360\\s*\\*\\s*100\\s*\\)\\s*/\\s*100").containsMatchIn(assetHtml))
+        // V3 X6 + N4：资产不得出现 --cap-brand 的声明/赋值（--cap-brand 后跟冒号），var() 引用合法；
+        // 大小写容忍 + 不依赖 [^}] 截断，:ROOT/注释变体均无法绕过
+        assertFalse(Regex("--cap-brand\\s*:", RegexOption.IGNORE_CASE).containsMatchIn(assetHtml))
+        assertFalse(assetHtml.contains("#22201D"))
+        // V3 X5：show 失败走 onShowError 而非 onFail/onError
+        assertTrue(assetHtml.contains("AndroidCaptcha.onShowError(\"滑块弹窗打开失败，请点击重试\")"))
+        val successIdx = assetHtml.indexOf("success: function(param)")
+        val latchIdx = assetHtml.indexOf("started = true;", successIdx)
+        val blankGuardIdx = assetHtml.indexOf("if (!param || !String(param).trim())", successIdx)
+        assertTrue(successIdx >= 0 && blankGuardIdx > successIdx && latchIdx > blankGuardIdx)
     }
 
     @Test
