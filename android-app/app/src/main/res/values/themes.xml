@@ -1,8 +1,13 @@
 <resources>
-    <style name="Theme.ShowerLite" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">#1B6EF3</item>
-        <item name="colorPrimaryContainer">#D8E6FF</item>
-        <item name="android:statusBarColor">@android:color/white</item>
+    <style name="Theme.ShowerLite" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/warm_brand</item>
+        <item name="colorPrimaryContainer">@color/warm_surface_subtle</item>
+        <item name="colorOnPrimary">@color/warm_on_brand</item>
+        <item name="colorSurface">@color/warm_surface</item>
+        <item name="colorOnSurface">@color/warm_text_primary</item>
+        <item name="android:windowBackground">@color/warm_page_bg</item>
+        <item name="android:statusBarColor">@color/warm_page_bg</item>
+        <item name="android:navigationBarColor">@color/warm_page_bg</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

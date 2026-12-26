@@ -1,443 +1,1157 @@
 package com.lite.shower
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.app.AlertDialog
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
-import android.location.Location
-import android.location.LocationManager
+import android.net.Uri
 import android.os.Bundle
-import android.text.InputType
-import android.text.method.ScrollingMovementMethod
+import android.provider.Settings
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Spinner
-import android.widget.ArrayAdapter
-import android.widget.TextView
+import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import com.lite.shower.data.ApiResult
-import com.lite.shower.data.PrecheckResult
-import com.lite.shower.data.QiekjClient
-import com.lite.shower.data.RunPhase
-import com.lite.shower.data.SkuInfo
+import androidx.lifecycle.repeatOnLifecycle
+import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.TokenStore
-import com.lite.shower.ui.CaptchaDialog
+import com.lite.shower.session.ActionResult
+import com.lite.shower.session.FlowMode
+import com.lite.shower.session.SessionRuntime
+import com.lite.shower.session.SessionStage
+import com.lite.shower.session.SessionState
+import com.lite.shower.session.ShowerSessionController
 import com.lite.shower.ui.ScanActivity
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import com.lite.shower.ui.ScanMode
+import com.lite.shower.ui.nav.AppRoute
+import com.lite.shower.ui.nav.ScreenRouter
+import com.lite.shower.ui.nav.StageRouteMapper
+import com.lite.shower.ui.screens.CheckingScreen
+import com.lite.shower.ui.screens.ConfirmingScreen
+import com.lite.shower.ui.screens.DeviceErrorScreen
+import com.lite.shower.ui.screens.DeviceDetailScreen
+import com.lite.shower.ui.screens.DevicesManageScreen
+import com.lite.shower.ui.screens.EndFailedScreen
+import com.lite.shower.ui.screens.EndedScreen
+import com.lite.shower.ui.screens.FixLogic
+import com.lite.shower.ui.screens.HomeActions
+import com.lite.shower.ui.screens.HomeScreen
+import com.lite.shower.ui.screens.LocationDeniedScreen
+import com.lite.shower.ui.screens.LocationTimeoutScreen
+import com.lite.shower.ui.screens.PlaceholderScreen
+import com.lite.shower.ui.screens.PrecheckBlockedScreen
+import com.lite.shower.ui.screens.PrecheckPassScreen
+import com.lite.shower.ui.screens.AccountScreen
+import com.lite.shower.ui.screens.AboutScreen
+import com.lite.shower.ui.screens.AppearanceScreen
+import com.lite.shower.ui.screens.GuideScreen
+import com.lite.shower.ui.screens.Phase4Logic
+import com.lite.shower.ui.screens.RecoveryUnconfirmedScreen
+import com.lite.shower.ui.screens.RecoveryVerifyingScreen
+import com.lite.shower.ui.screens.RemoteEndAcceptedScreen
+import com.lite.shower.ui.screens.RunningScreen
+import com.lite.shower.ui.screens.Screen
+import com.lite.shower.ui.screens.SettingsScreen
+import com.lite.shower.ui.screens.SnInputScreen
+import com.lite.shower.ui.screens.SnPrecheckLoadingScreen
+import com.lite.shower.ui.screens.StopConfirmScreen
+import com.lite.shower.ui.screens.SyncLostScreen
+import com.lite.shower.ui.screens.TimeoutScreen
+import com.lite.shower.ui.shell.ControlBarHost
+import com.lite.shower.ui.shell.ControlBarState
+import com.lite.shower.ui.shell.OverlayHost
+import com.lite.shower.ui.shell.SessionExitPolicy
+import com.lite.shower.ui.theme.ThemeManager
+import com.lite.shower.ui.theme.bindPalette
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 class MainActivity : AppCompatActivity() {
-    private val client = QiekjClient()
+    companion object {
+        @Volatile
+        private var recoveredControllerRef: WeakReference<ShowerSessionController>? = null
+
+        private const val TAG_SETTINGS = "page_28"
+        private const val TAG_ACCOUNT = "page_29"
+        private const val TAG_APPEARANCE = "page_30"
+        private const val TAG_GUIDE = "page_31"
+        private const val TAG_ABOUT = "page_32"
+        private const val TAG_DEVICES = "page_33"
+        private const val TAG_DEVICE_DETAIL = "page_34"
+        private const val TAG_SN_START = "page_07"
+        private const val TAG_SN_ADD = "page_07a"
+        private const val TAG_FLOW_LOADING = "page_08_flow"
+        private const val TAG_FLOW_PASS = "page_flow_pass"
+        private const val TAG_POINTS = "page_35_placeholder"
+
+        internal fun resetColdStartRecoveryForDebug() {
+            recoveredControllerRef = null
+        }
+    }
+
+    private lateinit var controller: ShowerSessionController
+    private lateinit var deviceStore: DeviceStore
     private lateinit var tokenStore: TokenStore
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var screenContainer: FrameLayout
+    private lateinit var router: ScreenRouter
+    private lateinit var controlBarHost: ControlBarHost
+    private lateinit var overlayHost: OverlayHost
+    private val screenCache = mutableMapOf<AppRoute, Screen>()
+    private var hasToken: Boolean = false
 
-    private lateinit var tvTokenState: TextView
-    private lateinit var etPhone: EditText
-    private lateinit var etSms: EditText
-    private lateinit var etToken: EditText
-    private lateinit var etSn: EditText
-    private lateinit var spinnerSku: Spinner
-    private lateinit var tvPrecheck: TextView
-    private lateinit var tvLocation: TextView
-    private lateinit var tvRunState: TextView
-    private lateinit var tvLog: TextView
-    private lateinit var btnStart: Button
-    private lateinit var btnEnd: Button
+    // Phase 4 添加链与手输链临时导航上下文（仅客户端导航用，不写入协议层）
+    private var manualFlowActive: Boolean = false
+    private var addFlowActive: Boolean = false
+    private var addOriginTag: String = ScreenRouter.BASE_TAG
+    private var d2FromManualFlow: Boolean = false
+    private var d2ManualSn: String = ""
+    private var lastSkuAlignedKey: String? = null
 
-    private var lastCaptchaParam: String = ""
-    private var precheckResult: PrecheckResult? = null
-    private val skuIds = mutableListOf<String>()
-    private var curLat: Double? = null
-    private var curLng: Double? = null
+    private val paletteListener = ThemeManager.PaletteChangeListener { palette ->
+        ThemeManager.applySystemBars(this, palette)
+    }
 
-    private var phase: RunPhase = RunPhase.IDLE
-    private var orderNo: String = ""
-    private var goodsId: String = ""
-    private var monitorJob: Job? = null
-    private val uiLogs = mutableListOf<String>()
+    private val scanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val data = result.data ?: return@registerForActivityResult
+        val sn = data.getStringExtra(ScanActivity.RESULT_SN).orEmpty().trim()
+        val mode = data.getStringExtra(ScanActivity.RESULT_MODE)
+        val manual = data.getBooleanExtra(ScanActivity.RESULT_MANUAL, false)
+        handleScanPrecheckResult(sn, mode, manual)
+    }
 
-    private val scanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == RESULT_OK) {
-            val sn = res.data?.getStringExtra("sn").orEmpty()
-            if (sn.isNotEmpty()) {
-                etSn.setText(sn)
-                runPrecheck(sn)
+    private fun handleScanPrecheckResult(rawSn: String, rawMode: String?, manual: Boolean) {
+        val sn = rawSn.trim()
+        if (sn.isEmpty()) {
+            toast("未识别到设备 SN")
+            return
+        }
+        val mode = ScanMode.fromWire(rawMode)
+        val flowMode = when (mode) {
+            ScanMode.ADD -> FlowMode.ADD_DEVICE
+            ScanMode.STOP -> FlowMode.STOP_ONLY
+            ScanMode.START -> FlowMode.NORMAL_START
+        }
+        when {
+            mode == ScanMode.ADD && manual -> {
+                openSnInput(FlowMode.ADD_DEVICE, initialSn = sn)
+            }
+            mode == ScanMode.START && manual -> {
+                openSnInput(FlowMode.NORMAL_START, initialSn = sn)
+            }
+            mode == ScanMode.ADD -> {
+                startAddPrecheck(sn)
+            }
+            else -> {
+                if (!FixLogic.shouldProceedScanPrecheck(flowMode, hasUsableToken())) {
+                    clearTransientChainFlags()
+                    toast("请先登录或导入 Token 后再进行预检")
+                    openAccount()
+                    return
+                }
+                val flagsBefore = FixLogic.precheckFlagsAfterSubmit(flowMode, tokenPresent = true, precheckStarted = true)
+                manualFlowActive = flagsBefore.manualFlowActive
+                addFlowActive = flagsBefore.addFlowActive
+                val started = controller.startPrecheck(sn, flowMode, attachLocation = mode == ScanMode.START)
+                val flags = FixLogic.precheckFlagsAfterSubmit(flowMode, hasUsableToken(), started)
+                manualFlowActive = flags.manualFlowActive
+                addFlowActive = flags.addFlowActive
+                if (!started) toast("当前流程正在进行中，无法重复启动")
             }
         }
     }
 
-    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true || grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
-            fetchLocation()
-        } else {
-            tvLocation.text = "定位权限被拒绝，可手动输入经纬度"
-            Toast.makeText(this, "定位权限被拒绝", Toast.LENGTH_SHORT).show()
+    private val locationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+            val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+                hasLocationPermission()
+            if (granted) {
+                val state = controller.state.value
+                if (state.stage == SessionStage.LOCATION_DENIED || state.stage == SessionStage.LOCATION_TIMEOUT) {
+                    if (!controller.retryLocation()) {
+                        toast("当前无法重新获取定位，请返回主页重试")
+                    }
+                }
+            } else {
+                toast("未获得定位权限，请在系统设置中开启后重试")
+            }
         }
-    }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun makeBtn(text: String, color: Int = Color.parseColor("#1B6EF3"), onClick: () -> Unit): Button {
-        return Button(this).apply {
-            this.text = text
-            setBackgroundColor(color)
-            setTextColor(Color.WHITE)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun makeInput(hint: String, inputType: Int = InputType.TYPE_CLASS_TEXT): EditText {
-        return EditText(this).apply {
-            this.hint = hint
-            this.inputType = inputType
-            textSize = 14f
-        }
-    }
-
-    @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        deviceStore = SessionRuntime.deviceStore(this)
+        ThemeManager.applySystemBars(this, ThemeManager.current)
+        controller = SessionRuntime.controller(this)
         tokenStore = TokenStore(this)
-        client.setToken(tokenStore.loadToken())
+        hasToken = tokenStore.loadToken().isNotBlank()
 
-        val scroll = ScrollView(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(24))
+        rootFrame = FrameLayout(this).apply {
+            tag = "root_frame"
+            bindPalette { p -> setBackgroundColor(p.pageBg) }
         }
-        scroll.addView(root)
-        setContentView(scroll)
-
-        root.addView(TextView(this).apply {
-            text = "胖乖淋浴 · 轻量客户端"
-            textSize = 20f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        // 1. 常驻红色远程结束（始终可见、随时可点）
-        btnEnd = makeBtn("【远程结束淋浴】（出水异常随时点我）", Color.parseColor("#D93025")) { confirmRemoteEnd() }
-        root.addView(btnEnd, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)).apply { bottomMargin = dp(12) })
-
-        tvRunState = TextView(this).apply {
-            text = "当前状态：空闲"
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            setBackgroundColor(Color.parseColor("#F1F3F4"))
+        screenContainer = FrameLayout(this).apply {
+            tag = "screen_container"
+            bindPalette { p -> setBackgroundColor(p.pageBg) }
         }
-        root.addView(tvRunState)
-
-        // 2. 登录与 Token
-        root.addView(sectionTitle("1. 登录 / Token（仅本地加密存储）"))
-        tvTokenState = TextView(this).apply { textSize = 13f }
-        root.addView(tvTokenState)
-        etPhone = makeInput("手机号", InputType.TYPE_CLASS_PHONE)
-        root.addView(etPhone)
-        val smsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        etSms = makeInput("短信验证码", InputType.TYPE_CLASS_NUMBER).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
-        val btnSms = makeBtn("滑块并获取验证码") { doSmsCaptchaFlow() }
-        smsRow.addView(etSms)
-        smsRow.addView(btnSms)
-        root.addView(smsRow)
-        val loginRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnLogin = makeBtn("短信登录") { doSmsLogin() }
-        val btnClearTk = makeBtn("清除 Token", Color.parseColor("#5F6368")) {
-            client.setToken(""); tokenStore.clear(); refreshTokenLabel(); toast("已清除本地 Token")
-        }
-        loginRow.addView(btnLogin, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        loginRow.addView(btnClearTk, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(loginRow)
-        etToken = makeInput("或粘贴已有 Token 后点右侧导入")
-        root.addView(etToken)
-        root.addView(makeBtn("导入 Token", Color.parseColor("#3C4043")) {
-            val t = etToken.text.toString().trim()
-            if (t.length < 8 || t.contains(Regex("\\s"))) { toast("Token 格式无效"); return@makeBtn }
-            client.setToken(t); tokenStore.saveToken(t); etToken.setText(""); refreshTokenLabel(); toast("Token 已导入并加密保存")
-        })
-
-        // 3. 扫码与预检
-        root.addView(sectionTitle("2. 扫码识别与预检"))
-        val snRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        etSn = makeInput("设备 SN（扫码或手输）").apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
-        snRow.addView(etSn)
-        snRow.addView(makeBtn("扫码") { scanLauncher.launch(Intent(this, ScanActivity::class.java)) })
-        root.addView(snRow)
-        root.addView(makeBtn("只读预检（查设备/SKU/实名风控，不产生费用）", Color.parseColor("#188038")) {
-            val sn = etSn.text.toString().trim()
-            if (sn.isNotEmpty()) runPrecheck(sn) else toast("请先扫码或输入 SN")
-        })
-        spinnerSku = Spinner(this)
-        root.addView(spinnerSku)
-        tvPrecheck = TextView(this).apply { text = "尚未预检"; textSize = 13f; setPadding(0, dp(6), 0, dp(6)) }
-        root.addView(tvPrecheck)
-
-        // 4. 定位
-        root.addView(sectionTitle("3. 现场定位（经纬度参与服务端风控签名）"))
-        tvLocation = TextView(this).apply { text = "尚未获取定位"; textSize = 13f }
-        root.addView(tvLocation)
-        root.addView(makeBtn("获取当前 GPS 定位", Color.parseColor("#5F6368")) { requestLocPermission() })
-
-        // 5. 启动
-        root.addView(sectionTitle("4. 启动设备（默认支付宝免密自动扣费）"))
-        btnStart = makeBtn("启动淋浴（需二次确认）", Color.parseColor("#1B6EF3")) { confirmUnlock() }
-        root.addView(btnStart, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
-
-        // 日志
-        root.addView(sectionTitle("运行日志（已脱敏，不含 Token/密钥）"))
-        tvLog = TextView(this).apply {
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setBackgroundColor(Color.parseColor("#F8F9FA"))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            movementMethod = ScrollingMovementMethod()
-        }
-        root.addView(tvLog, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)))
-
-        refreshTokenLabel()
-    }
-
-    private fun sectionTitle(t: String): TextView = TextView(this).apply {
-        text = t
-        textSize = 15f
-        setTypeface(null, Typeface.BOLD)
-        setPadding(0, dp(14), 0, dp(6))
-    }
-
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-
-    private fun log(msg: String) {
-        runOnUiThread {
-            val clean = msg.replace(Regex("(?i)(token|sign|orderRiskSign)\\s*[=:]\\s*[^\\s,&]+"), "$1=<hidden>")
-            uiLogs.add("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())}  $clean")
-            if (uiLogs.size > 120) uiLogs.removeAt(0)
-            tvLog.text = uiLogs.joinToString("\n")
-        }
-    }
-
-    private fun setPhase(p: RunPhase, text: String) {
-        phase = p
-        runOnUiThread {
-            tvRunState.text = "当前状态：${text}（$p）"
-            val color = when (p) {
-                RunPhase.RUNNING -> "#E6F4EA"
-                RunPhase.UNLOCKING, RunPhase.CONFIRMING -> "#FEF7E0"
-                RunPhase.FAILED -> "#FCE8E6"
-                else -> "#F1F3F4"
-            }
-            tvRunState.setBackgroundColor(Color.parseColor(color))
-            btnStart.isEnabled = p != RunPhase.UNLOCKING && p != RunPhase.CONFIRMING && p != RunPhase.RUNNING
-        }
-    }
-
-    @SuppressLint("SetTextI18n")
-    private fun refreshTokenLabel() {
-        val has = client.token.isNotBlank()
-        tvTokenState.text = if (has) "Token 已加载（长度 ${client.token.length}，已加密本地保存）" else "未登录（请短信登录或粘贴 Token）"
-    }
-
-    private fun doSmsCaptchaFlow() {
-        val phone = etPhone.text.toString().trim()
-        if (!phone.matches(Regex("^1\\d{10}$"))) { toast("请填写正确手机号"); return }
-        CaptchaDialog.show(this) { param ->
-            if (param.isNullOrBlank()) return@show
-            lastCaptchaParam = param
-            lifecycleScope.launch {
-                try {
-                    toast("滑块已通过，正在请求发送短信...")
-                    val msg = client.sendSmsWithCaptcha(phone, param)
-                    log(msg)
-                    toast(msg)
-                } catch (e: Exception) {
-                    log("发短信失败：${e.message}")
-                    toast(e.message ?: "发送失败")
-                }
-            }
-        }
-    }
-
-    private fun doSmsLogin() {
-        val phone = etPhone.text.toString().trim()
-        val code = etSms.text.toString().trim()
-        lifecycleScope.launch {
-            try {
-                client.loginBySms(phone, code)
-                tokenStore.saveToken(client.token)
-                etSms.setText("")
-                refreshTokenLabel()
-                log("短信登录成功，Token 已加密保存")
-                toast("登录成功")
-            } catch (e: Exception) {
-                log("登录失败：${e.message}")
-                toast(e.message ?: "登录失败")
-            }
-        }
-    }
-
-    private fun runPrecheck(sn: String) {
-        if (client.token.isBlank()) { toast("请先登录或导入 Token"); return }
-        setPhase(RunPhase.PRECHECKED, "正在预检...")
-        lifecycleScope.launch {
-            try {
-                val res = client.precheck(sn) { log(it) }
-                precheckResult = res
-                goodsId = res.goodsId
-                skuIds.clear()
-                skuIds.addAll(res.skus.map { it.skuId })
-                val labels = res.skus.map { "${it.feature.ifBlank { it.name }} (${it.skuId}) ￥${it.price}" }
-                spinnerSku.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
-                val sb = StringBuilder()
-                sb.append("goodsId=${res.goodsId}  category=${res.categoryCode}  蓝牙=${res.isBluetooth}  计费=${res.payment}\n")
-                sb.append("支持App结束=${res.supportAppUserFinish}  实名要求=${res.needRealName}\n")
-                if (res.warnings.isNotEmpty()) sb.append("提示：" + res.warnings.joinToString("；") + "\n")
-                if (res.blockers.isNotEmpty()) sb.append("拦截：" + res.blockers.joinToString("；")) else sb.append("预检通过，可在定位后启动")
-                tvPrecheck.text = sb.toString()
-                log("预检完成：canUnlock=${res.canAttemptUnlock}, blockers=${res.blockers}")
-                setPhase(RunPhase.PRECHECKED, if (res.canAttemptUnlock) "预检通过" else "预检存在拦截项")
-            } catch (e: Exception) {
-                log("预检异常：${e.message}")
-                tvPrecheck.text = "预检异常：${e.message}"
-                setPhase(RunPhase.IDLE, "预检失败")
-            }
-        }
-    }
-
-    private fun requestLocPermission() {
-        permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun fetchLocation() {
-        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        var best: Location? = null
-        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-            try {
-                val loc = lm.getLastKnownLocation(provider)
-                if (loc != null && (best == null || loc.time > best.time)) best = loc
-            } catch (_: Exception) {}
-        }
-        if (best != null && best.accuracy <= 1000f) {
-            curLat = best.latitude
-            curLng = best.longitude
-            tvLocation.text = "定位：lat=${"%.5f".format(curLat)} lng=${"%.5f".format(curLng)} (精度 ${best.accuracy.toInt()}m)"
-            return
-        }
-        tvLocation.text = "正在实时定位中（若在室内请靠近窗户，或稍等 10 秒再点）..."
-        try {
-            val provider = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
-            lm.requestSingleUpdate(provider, { loc ->
-                curLat = loc.latitude; curLng = loc.longitude
-                tvLocation.text = "定位：lat=${"%.5f".format(curLat)} lng=${"%.5f".format(curLng)} (精度 ${loc.accuracy.toInt()}m)"
-            }, null)
-        } catch (e: Exception) {
-            tvLocation.text = "定位失败：${e.message}（可靠近窗户后重试）"
-        }
-    }
-
-    private fun confirmUnlock() {
-        val pre = precheckResult ?: run { toast("请先执行只读预检"); return }
-        if (!pre.canAttemptUnlock) { toast("预检未通过：${pre.blockers.joinToString("；")}"); return }
-        if (phase == RunPhase.UNLOCKING || phase == RunPhase.CONFIRMING || phase == RunPhase.RUNNING) {
-            toast("当前已有进行中的用水流程，为防止重复启动已拒绝")
-            return
-        }
-        if (client.token.isBlank()) { toast("未登录"); return }
-        val lat = curLat
-        val lng = curLng
-        if (lat == null || lng == null) { toast("请先获取现场 GPS 定位"); requestLocPermission(); return }
-        val chosenIdx = spinnerSku.selectedItemPosition.coerceIn(0, (skuIds.size - 1).coerceAtLeast(0))
-        val skuId = skuIds.getOrNull(chosenIdx) ?: pre.skuId
-
-        AlertDialog.Builder(this)
-            .setTitle("确认启动淋浴？")
-            .setMessage("设备 SN：${pre.sn}\nSKU：$skuId\n坐标：$lat, $lng\n\n确认将：\n1. 绑定支付宝免密渠道(method=15)\n2. 发起远程解锁下单\n3. 设备出水后自动计费，结束后免密自动扣款\n\n请确认你就在该设备旁，且使用自己账号。")
-            .setPositiveButton("确认启动一次") { _, _ -> doUnlock(pre, skuId, lat, lng) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun doUnlock(pre: PrecheckResult, skuId: String, lat: Double, lng: Double) {
-        if (phase == RunPhase.UNLOCKING || phase == RunPhase.CONFIRMING || phase == RunPhase.RUNNING) return
-        setPhase(RunPhase.UNLOCKING, "正在解锁下单...")
-        lifecycleScope.launch {
-            val (ok, msg) = client.unlockOnce(pre, skuId, lat, lng) { log(it) }
-            if (!ok) {
-                setPhase(RunPhase.FAILED, "解锁未成功")
-                AlertDialog.Builder(this@MainActivity).setTitle("解锁未成功").setMessage(msg).setPositiveButton("知道了", null).show()
-                return@launch
-            }
-            val parts = msg.split("|")
-            val msgId = parts[0]
-            orderNo = parts.getOrElse(1) { "" }
-            log("解锁已受理，msgId 已获取，开始 15s 启动确认轮询")
-            setPhase(RunPhase.CONFIRMING, "正在确认设备出水...")
-            val started = client.pollMsgSync(msgId) { attempt, success, info ->
-                log("msg/sync #$attempt: $info ${if (success) "-> 成功" else ""}")
-            }
-            if (started) {
-                setPhase(RunPhase.RUNNING, "设备已启动，正在用水")
-                startShowerWatch(skuId)
-            } else {
-                setPhase(RunPhase.TIMEOUT, "15s 未确认启动（请留意现场设备状态）")
-                toast("15 秒未收到 OK 确认，设备可能仍在启动；若不出水可远程结束")
-            }
-        }
-    }
-
-    private fun startShowerWatch(skuId: String) {
-        monitorJob?.cancel()
-        monitorJob = lifecycleScope.launch {
-            while (phase == RunPhase.RUNNING) {
-                try {
-                    val r = client.callApi("/goods/shower/sync", mapOf("skuId" to skuId))
-                    val d = r.dataObj
-                    val status = d?.optInt("status", -1) ?: -1
-                    val amount = d?.optString("amount", "-") ?: "-"
-                    runOnUiThread { tvRunState.text = "当前状态：用水中 status=$status 金额=$amount orderNo=$orderNo" }
-                    if (status == 3 || status == 5) {
-                        setPhase(RunPhase.ENDED, "用水已结束（status=$status），免密将自动扣费")
-                        break
-                    } else if (status == 6) {
-                        setPhase(RunPhase.FAILED, "设备异常（status=6），请检查设备")
-                        break
+        controlBarHost = ControlBarHost(this)
+        overlayHost = OverlayHost(
+            activity = this,
+            rootFrame = rootFrame,
+            controller = controller,
+            deviceStore = deviceStore,
+            onOpenGuide = { openGuideFromSession() },
+            onRequiresLogin = { openAccountViaSettings() },
+            onToast = { toast(it) },
+            onCancelD2Flow = {
+                if (d2FromManualFlow) {
+                    d2FromManualFlow = false
+                    val snToRestore = d2ManualSn
+                    controller.resetToHome(clearClue = SessionExitPolicy.shouldClearClueOnHomeReset(controller.state.value))
+                    if (!router.finishFlowToTag(TAG_SN_START)) {
+                        openSnInput(FlowMode.NORMAL_START, snToRestore)
                     }
-                } catch (e: Exception) {
-                    log("shower/sync 网络异常（继续监测）：${e.message}")
+                } else if (SessionExitPolicy.shouldResetHomeAfterD2Cancel(controller.state.value.stage)) {
+                    controller.resetToHome()
                 }
-                delay(1500)
+            }
+        )
+
+        rootFrame.addView(
+            screenContainer,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        rootFrame.addView(
+            controlBarHost.dockLayer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
+        setContentView(rootFrame)
+
+        router = ScreenRouter(screenContainer)
+        router.onStackChanged = {
+            val current = controller.state.value
+            router.topScreen?.render(current)
+            renderChrome(current)
+        }
+        wireControlBar()
+
+        if (shouldRunColdStartRecovery(savedInstanceState)) {
+            recoveredControllerRef = WeakReference(controller)
+            controller.recoverOnColdStart()
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                controller.state.collect { state -> renderState(state) }
+            }
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleBack()
+            }
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            try {
+                val trackerClass = Class.forName("com.lite.shower.debug.FakeSessionTracker")
+                val instance = trackerClass.getField("INSTANCE").get(null)
+                val setter = trackerClass.getMethod("setLastMainActivity", android.app.Activity::class.java)
+                setter.invoke(instance, this)
+            } catch (e: Exception) {
+                android.util.Log.w("MainActivity", "debug tracker attach skipped: ${e.message}")
+            }
+        }
+        ThemeManager.applySystemBars(this, ThemeManager.current)
+        ThemeManager.addOnPaletteChangedListener(paletteListener)
+        hasToken = tokenStore.loadToken().isNotBlank()
+        controller.onAppForeground()
+        if (SessionExitPolicy.shouldRecoverOnForeground(
+                controller.state.value,
+                deviceStore.loadSessionClue() != null
+            )
+        ) {
+            controller.recoverOnColdStart()
+        }
+        val state = controller.state.value
+        if ((state.stage == SessionStage.LOCATION_DENIED || state.stage == SessionStage.LOCATION_TIMEOUT) &&
+            hasLocationPermission()
+        ) {
+            controller.retryLocation()
+        }
+        if (::router.isInitialized) {
+            router.topScreen?.let { top -> if (router.depth > 1) top.onShown() }
+            renderState(state)
+        }
+    }
+
+    override fun onPause() {
+        ThemeManager.removeOnPaletteChangedListener(paletteListener)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (::overlayHost.isInitialized) {
+            overlayHost.dismissAll()
+        }
+        super.onDestroy()
+    }
+
+    private fun wireControlBar() {
+        controlBarHost.bar.onStartClick = { onStartHotWater() }
+        controlBarHost.bar.onSwitchDevice = { openDevices() }
+        controlBarHost.bar.onEndClick = { onEndHotWater() }
+        controlBarHost.bar.onResultLeftClick = { onResultLeft() }
+        controlBarHost.bar.onResultRightClick = { onResultRight() }
+    }
+
+    private fun renderState(state: SessionState) {
+        if (manualFlowActive || addFlowActive) {
+            renderFlowChainState(state)
+            return
+        }
+        alignDefaultSkuIfNeeded(state)
+        val route = StageRouteMapper.map(state)
+        val screen = screenFor(route)
+        if (router.baseRoute != route) {
+            router.setBase(route, screen)
+        }
+        screen.render(state)
+        renderChrome(state)
+    }
+
+    /**
+     * 手输启动链（07→08→11A/11→D2）与添加链（05A/07A→08A→11B→01）的栈协调。
+     * 所有推进都由真实 controller.state 驱动，无任何原型定时跳页。
+     */
+    private fun renderFlowChainState(state: SessionState) {
+        val flowScreen = router.topScreen
+        if (!FixLogic.canFlowChainOverrideTop(router.topTag)) {
+            flowScreen?.render(state)
+            renderChrome(state)
+            return
+        }
+        alignDefaultSkuIfNeeded(state)
+        when {
+            state.stage == SessionStage.PRECHECKING -> {
+                if (flowScreen !is SnPrecheckLoadingScreen) {
+                    val mode = if (addFlowActive) FlowMode.ADD_DEVICE else FlowMode.NORMAL_START
+                    router.push(AppRoute.CHECKING, SnPrecheckLoadingScreen(this, mode) {
+                        if (addFlowActive) cancelAddFlowToOrigin() else cancelManualFlowToInput()
+                    }, TAG_FLOW_LOADING)
+                } else {
+                    flowScreen.render(state)
+                }
+            }
+            state.d2Visible && state.stage == SessionStage.D2_PENDING -> {
+                d2FromManualFlow = manualFlowActive && !addFlowActive
+                d2ManualSn = state.sn
+                clearTransientChainFlags()
+                router.clearToBase()
+                val route = StageRouteMapper.map(state)
+                val base = screenFor(route)
+                router.setBase(route, base)
+                screenFor(StageRouteMapper.map(state)).render(state)
+            }
+            state.stage == SessionStage.PRECHECK_PASSED || state.stage == SessionStage.PRECHECK_WARNING -> {
+                if (addFlowActive) {
+                    if (router.topTag != TAG_FLOW_PASS || flowScreen !is PrecheckPassScreen) {
+                        router.replaceTop(AppRoute.ADD_PASS, TAG_FLOW_PASS, createAddPassScreen())
+                    } else {
+                        flowScreen?.render(state)
+                    }
+                } else {
+                    if (router.topTag != TAG_FLOW_PASS || flowScreen !is PrecheckPassScreen) {
+                        router.replaceTop(AppRoute.PRECHECK_PASS, TAG_FLOW_PASS, createManualPassScreen(state.stage == SessionStage.PRECHECK_WARNING))
+                    } else {
+                        flowScreen?.render(state)
+                    }
+                }
+            }
+            state.stage == SessionStage.PRECHECK_BLOCKED -> {
+                if (router.topTag != TAG_FLOW_PASS || flowScreen !is PrecheckBlockedScreen) {
+                    router.replaceTop(
+                        AppRoute.PRECHECK_BLOCKED,
+                        TAG_FLOW_PASS,
+                        PrecheckBlockedScreen(
+                            context = this,
+                            onRescan = { mode -> launchScan(mode.toScanMode()) },
+                            onResetHome = {
+                                if (addFlowActive) cancelAddFlowToOrigin() else cancelManualFlowToInput()
+                            },
+                            onOpenLogin = { openAccountViaSettings() }
+                        )
+                    )
+                } else {
+                    flowScreen?.render(state)
+                }
+            }
+            state.stage == SessionStage.LOCATION_TIMEOUT || state.stage == SessionStage.LOCATION_DENIED -> {
+                val tag = TAG_FLOW_PASS + "_loc_" + state.stage.name
+                if (router.topTag != tag) {
+                    val locScreen: Screen = if (state.stage == SessionStage.LOCATION_TIMEOUT) {
+                        LocationTimeoutScreen(
+                            context = this,
+                            onRetryLocation = { handleRetryLocation() },
+                            onResetHome = { cancelManualFlowToInput() }
+                        )
+                    } else {
+                        LocationDeniedScreen(
+                            context = this,
+                            onOpenSystemSettings = { openAppSettings() },
+                            onRequestPermission = { handleRequestLocationPermission() },
+                            onResetHome = { cancelManualFlowToInput() }
+                        )
+                    }
+                    router.replaceTop(
+                        if (state.stage == SessionStage.LOCATION_TIMEOUT) AppRoute.LOCATION_TIMEOUT else AppRoute.LOCATION_DENIED,
+                        tag,
+                        locScreen
+                    )
+                } else {
+                    flowScreen?.render(state)
+                }
+            }
+            state.stage == SessionStage.HOME -> {
+                // resetToHome 触发（例如从外部恢复回主页）：回到来源
+                val origin = addOriginTag
+                val wasAdd = addFlowActive
+                clearTransientChainFlags()
+                val targetTag = if (wasAdd) origin else TAG_SN_START
+                val tagInStack = stackContainsTag(targetTag)
+                val finishedToTarget = if (tagInStack) router.finishFlowToTag(targetTag) else false
+                val originSatisfied = FixLogic.isHomeOriginSatisfied(
+                    tagInStack = tagInStack,
+                    finishFlowToTagReturned = finishedToTarget,
+                    isTargetOnTop = router.topTag == targetTag
+                )
+                val originFinished = FixLogic.shouldClearStackOnHomeReturn(
+                    originExistsAndFinished = originSatisfied,
+                    isStackDeeperThanBase = router.depth > 1
+                )
+                if (originFinished) {
+                    router.clearToBase()
+                }
+                val route = StageRouteMapper.map(state)
+                val base = screenFor(route)
+                router.setBase(route, base)
+                base.render(state)
+            }
+            Phase4Logic.shouldClearTransientPrecheckFrames(state) -> {
+                // 进入下单/运行等正式主链阶段：清掉临时手输/添加栈帧，回到主链 base
+                clearTransientChainFlags()
+                d2FromManualFlow = false
+                router.clearToBase()
+                val route = StageRouteMapper.map(state)
+                val base = screenFor(route)
+                router.setBase(route, base)
+                base.render(state)
+            }
+        }
+        renderChrome(state)
+    }
+
+    /**
+     * 计划 §8.3：START 链预检结果首次落地时按已存默认出水口优先级对齐一次，
+     * 后续用户在 11A 手动点选其它 SKU 不被重复覆盖。
+     */
+    private fun alignDefaultSkuIfNeeded(state: SessionState) {
+        val pre = state.precheckResult ?: return
+        val key = "${state.sn}|${state.epoch}|${System.identityHashCode(pre)}"
+        if (!FixLogic.shouldAutoAlignSku(state.stage, state.mode, state.d2Visible, lastSkuAlignedKey, key)) return
+        lastSkuAlignedKey = key
+        val savedSku = deviceStore.getDevice(state.sn)?.skuId
+        val chosen = Phase4Logic.chooseDefaultSkuId(savedSku, pre.skuId, pre.skus)
+        val targetSku = pre.skus.firstOrNull { it.skuId == chosen }
+        if (chosen.isNotBlank() && chosen != state.skuId && targetSku != null && Phase4Logic.isSkuAvailable(targetSku)) {
+            controller.selectSku(chosen)
+        }
+    }
+
+    private fun clearTransientChainFlags() {
+        manualFlowActive = false
+        addFlowActive = false
+    }
+
+    private fun renderChrome(state: SessionState) {
+        val route = router.baseRoute ?: StageRouteMapper.map(state)
+        val hasDevice = deviceStore.defaultSn() != null
+        val secondaryOpen = router.depth > 1
+        controlBarHost.render(ControlBarState.forState(state, route, hasDevice, secondaryOpen), state)
+        if (secondaryOpen) {
+            overlayHost.hide()
+        } else {
+            overlayHost.render(state)
+        }
+    }
+
+    private fun screenFor(route: AppRoute): Screen = screenCache.getOrPut(route) { createScreen(route) }
+
+    private fun createScreen(route: AppRoute): Screen = when (route) {
+        AppRoute.HOME -> HomeScreen(
+            context = this,
+            deviceStore = deviceStore,
+            hasToken = { hasToken },
+            actions = HomeActions(
+                onOpenSettings = { openSettings() },
+                onOpenPoints = { openPointsPlaceholder() },
+                onOpenLogin = { openAccount() },
+                onOpenDevices = { openDevices() },
+                onAddDeviceScan = { launchScan(ScanMode.ADD) }
+            )
+        )
+        AppRoute.CHECKING -> CheckingScreen(this)
+        AppRoute.PRECHECK_PASS,
+        AppRoute.PRECHECK_WARNING -> PrecheckPassScreen(
+            context = this,
+            deviceStore = deviceStore,
+            allowSaveAsDefault = false,
+            onConfirmStart = { handleConfirmStart() },
+            onSelectSku = { skuId -> handleSelectSku(skuId) },
+            onSaveAsDefault = {},
+            onResetHome = { controller.resetToHome() },
+            onOpenLogin = { openAccount() }
+        )
+        AppRoute.ADD_PASS -> PrecheckPassScreen(
+            context = this,
+            deviceStore = deviceStore,
+            allowSaveAsDefault = true,
+            onConfirmStart = {},
+            onSelectSku = { skuId -> handleSelectSku(skuId) },
+            onSaveAsDefault = { handleSaveAddDeviceToHome() },
+            onResetHome = { controller.resetToHome() },
+            onOpenLogin = { openAccountViaSettings() }
+        )
+        AppRoute.PRECHECK_BLOCKED -> PrecheckBlockedScreen(
+            context = this,
+            onRescan = { mode -> launchScan(mode.toScanMode()) },
+            onResetHome = { resetHomeForCurrentFlow() },
+            onOpenLogin = { openAccount() }
+        )
+        AppRoute.LOCATION_TIMEOUT -> LocationTimeoutScreen(
+            context = this,
+            onRetryLocation = { handleRetryLocation() },
+            onResetHome = { controller.resetToHome() }
+        )
+        AppRoute.LOCATION_DENIED -> LocationDeniedScreen(
+            context = this,
+            onOpenSystemSettings = { openAppSettings() },
+            onRequestPermission = { handleRequestLocationPermission() },
+            onResetHome = { controller.resetToHome() }
+        )
+        AppRoute.CONFIRMING -> ConfirmingScreen(this, deviceStore)
+        AppRoute.RUNNING -> RunningScreen(this, deviceStore)
+        AppRoute.SYNC_LOST -> SyncLostScreen(this, deviceStore)
+        AppRoute.DEVICE_ERROR -> DeviceErrorScreen(this, deviceStore)
+        AppRoute.TIMEOUT -> TimeoutScreen(
+            context = this,
+            deviceStore = deviceStore,
+            onRetryStart = { handleRetryTimeoutStart() },
+            onLeaveHomeKeepingClue = { controller.resetToHome(clearClue = false) }
+        )
+        AppRoute.ENDED -> EndedScreen(this)
+        AppRoute.REMOTE_END_ACCEPTED -> RemoteEndAcceptedScreen(this)
+        AppRoute.END_FAILED -> EndFailedScreen(
+            context = this,
+            deviceStore = deviceStore,
+            onRetryEnd = { handleOpenRemoteEnd() },
+            onLeaveHomeKeepingClue = { controller.resetToHome(clearClue = false) }
+        )
+        AppRoute.STOP_CONFIRM -> StopConfirmScreen(
+            context = this,
+            deviceStore = deviceStore,
+            onOpenRemoteEnd = { handleOpenRemoteEnd() },
+            onResetHome = { resetHomeForCurrentFlow() }
+        )
+        AppRoute.RECOVERY_VERIFYING -> RecoveryVerifyingScreen(this)
+        AppRoute.RECOVERY_UNCONFIRMED -> RecoveryUnconfirmedScreen(
+            context = this,
+            onRetryRecovery = {
+                if (!controller.retryRecovery()) toast("当前无法重新核实设备状态")
+            },
+            onStopScan = { launchScan(ScanMode.STOP) },
+            onOpenLogin = { openAccount() },
+            onLeaveHomeKeepingClue = { controller.resetToHome(clearClue = false) }
+        )
+        else -> PlaceholderScreen(this, "二级页面", "请通过对应页面入口进入") { finishFlowToTag(TAG_SETTINGS) }
+    }
+
+    private fun onStartHotWater() {
+        if (router.depth > 1) return
+        val state = controller.state.value
+        if (state.isStartLocked) {
+            toast("当前已有进行中的启动或用水流程，请勿重复启动")
+            return
+        }
+        val device = deviceStore.defaultDevice()
+        if (device == null) {
+            launchScan(ScanMode.ADD)
+            return
+        }
+        if (!hasUsableToken()) {
+            openAccount()
+            return
+        }
+        if (!controller.startPrecheck(device.sn, FlowMode.NORMAL_START, attachLocation = true)) {
+            toast("当前无法开始预检，请稍后重试")
+        }
+    }
+
+    private fun onEndHotWater() {
+        if (overlayHost.activeKind == OverlayHost.KIND_D4) return
+        val state = controller.state.value
+        if (!state.canShowRemoteEndEntry) {
+            launchScan(ScanMode.STOP)
+            return
+        }
+        handleOpenRemoteEnd()
+    }
+
+    private fun handleOpenRemoteEnd() {
+        if (overlayHost.activeKind == OverlayHost.KIND_D4) return
+        val state = controller.state.value
+        if (!state.canShowRemoteEndEntry) {
+            toast("尚未识别设备，请先扫码识别")
+            return
+        }
+        if (!controller.openRemoteEndDialog()) {
+            toast("尚未识别设备，请先扫码识别")
+        }
+    }
+
+    private fun handleConfirmStart() {
+        when (val result = controller.confirmPrecheckAndOpenD2()) {
+            is ActionResult.Accepted -> Unit
+            is ActionResult.Rejected -> toast(result.reason)
+        }
+    }
+
+    private fun handleSelectSku(skuId: String) {
+        val sku = controller.state.value.precheckResult?.skus?.firstOrNull { it.skuId == skuId }
+        if (sku != null && !Phase4Logic.isSkuAvailable(sku)) {
+            toast("该出水口当前不可用")
+            return
+        }
+        if (!controller.selectSku(skuId)) {
+            toast("当前无法切换出水口，请重新预检")
+        }
+    }
+
+    private fun handleSaveAddDevice() {
+        handleSaveAddDeviceToHome()
+    }
+
+    private fun handleSaveAddDeviceToHome() {
+        if (controller.saveSelectedDeviceFromPrecheck(setAsDefault = true)) {
+            clearTransientChainFlags()
+            d2FromManualFlow = false
+            controller.resetToHome()
+            val home = screenFor(AppRoute.HOME)
+            home.render(controller.state.value)
+            router.resetToBase(AppRoute.HOME, home)
+            renderChrome(controller.state.value)
+            toast("已保存为默认设备")
+        } else {
+            toast("保存设备失败，请重新预检")
+        }
+    }
+
+    private fun createAddPassScreen(): PrecheckPassScreen = PrecheckPassScreen(
+        context = this,
+        deviceStore = deviceStore,
+        allowSaveAsDefault = true,
+        onConfirmStart = {},
+        onSelectSku = { skuId -> handleSelectSku(skuId) },
+        onSaveAsDefault = { handleSaveAddDeviceToHome() },
+        onResetHome = { cancelAddFlowToOrigin() },
+        onOpenLogin = { openAccountViaSettings() },
+        onCancelFlow = { cancelAddFlowToOrigin() }
+    )
+
+    private fun createManualPassScreen(isWarning: Boolean): PrecheckPassScreen = PrecheckPassScreen(
+        context = this,
+        deviceStore = deviceStore,
+        allowSaveAsDefault = false,
+        onConfirmStart = { handleConfirmStart() },
+        onSelectSku = { skuId -> handleSelectSku(skuId) },
+        onSaveAsDefault = {},
+        onResetHome = { cancelManualFlowToInput() },
+        onOpenLogin = { openAccountViaSettings() },
+        onCancelFlow = { cancelManualFlowToInput() }
+    )
+
+    private fun openSnInput(mode: FlowMode, initialSn: String = "") {
+        val tag = if (mode == FlowMode.ADD_DEVICE) TAG_SN_ADD else TAG_SN_START
+        val sameInputAlreadyTop = router.topTag == tag && router.topScreen is SnInputScreen
+        if (FixLogic.shouldResetTransientFlowBeforeOpenSnInput(
+                targetMode = mode,
+                manualFlowActive = manualFlowActive,
+                addFlowActive = addFlowActive,
+                controllerStage = controller.state.value.stage,
+                controllerMode = controller.state.value.mode,
+                sameInputAlreadyTop = sameInputAlreadyTop
+            )
+        ) {
+            clearTransientChainFlags()
+            controller.resetToHome()
+        }
+        if (mode == FlowMode.ADD_DEVICE) {
+            addOriginTag = if (stackContainsTag(TAG_DEVICES)) TAG_DEVICES else ScreenRouter.BASE_TAG
+        }
+        val screen = SnInputScreen(
+            context = this,
+            mode = mode,
+            initialSn = initialSn,
+            onBackClick = {
+                if (mode == FlowMode.ADD_DEVICE) cancelAddFlowToOrigin() else cancelManualFlowToInput()
+            },
+            onSubmitSn = { inputSn, flowMode -> submitSnPrecheck(inputSn, flowMode) }
+        )
+        if (router.topTag == tag && router.topScreen is SnInputScreen) {
+            router.pop()
+        }
+        router.push(
+            if (mode == FlowMode.ADD_DEVICE) AppRoute.SN_INPUT_ADD else AppRoute.SN_INPUT_START,
+            screen,
+            tag
+        )
+        screen.render(controller.state.value)
+        renderChrome(controller.state.value)
+    }
+
+    private fun submitSnPrecheck(sn: String, mode: FlowMode) {
+        val tokenPresent = hasUsableToken()
+        if (!tokenPresent) {
+            if (mode == FlowMode.ADD_DEVICE) {
+                addOriginTag = if (stackContainsTag(TAG_DEVICES)) TAG_DEVICES else ScreenRouter.BASE_TAG
+            }
+            val flags = FixLogic.precheckFlagsAfterSubmit(mode, tokenPresent = false, precheckStarted = false)
+            manualFlowActive = flags.manualFlowActive
+            addFlowActive = flags.addFlowActive
+            toast("请先登录或导入 Token 后再进行预检")
+            openAccount()
+            return
+        }
+        if (mode == FlowMode.ADD_DEVICE) {
+            addOriginTag = if (stackContainsTag(TAG_DEVICES)) TAG_DEVICES else ScreenRouter.BASE_TAG
+            startAddPrecheck(sn)
+        } else {
+            // controller.startPrecheck 会同步发射 PRECHECKING，需先挂链旗标避免主链抢渲染 08；
+            // 若返回 false（启动锁拒绝等）立即按失败结果复位为 false。
+            manualFlowActive = true
+            addFlowActive = false
+            val started = controller.startPrecheck(sn, FlowMode.NORMAL_START, attachLocation = true)
+            val flags = FixLogic.precheckFlagsAfterSubmit(mode, tokenPresent = true, precheckStarted = started)
+            manualFlowActive = flags.manualFlowActive
+            addFlowActive = flags.addFlowActive
+            if (started) {
+                lastSkuAlignedKey = null
+            } else {
+                toast("当前流程正在进行中，无法重复启动")
             }
         }
     }
 
-    private fun confirmRemoteEnd() {
-        val gid = goodsId.ifBlank { precheckResult?.goodsId.orEmpty() }
-        if (gid.isBlank()) { toast("尚未识别设备 goodsId，请先扫码预检"); return }
-        AlertDialog.Builder(this)
-            .setTitle("确认远程结束当前淋浴？")
-            .setMessage("goodsId=$gid\norderNo=${orderNo.ifBlank { "(将不附带)" }}")
-            .setPositiveButton("立即远程结束") { _, _ ->
-                monitorJob?.cancel()
-                lifecycleScope.launch {
-                    val (ok, msg) = client.remoteEnd(gid, orderNo)
-                    log(msg)
-                    toast(msg)
-                    setPhase(if (ok) RunPhase.ENDED else RunPhase.RUNNING, msg)
+    private fun startAddPrecheck(sn: String): Boolean {
+        if (!hasUsableToken()) {
+            addOriginTag = if (stackContainsTag(TAG_DEVICES)) TAG_DEVICES else addOriginTag
+            val flags = FixLogic.precheckFlagsAfterSubmit(FlowMode.ADD_DEVICE, tokenPresent = false, precheckStarted = false)
+            manualFlowActive = flags.manualFlowActive
+            addFlowActive = flags.addFlowActive
+            toast("请先登录或导入 Token 后再添加设备")
+            openAccount()
+            return false
+        }
+        // 同样预挂添加链旗标防同步 PRECHECKING 发射被主链抢走；失败立即由下方 flags 复位 false。
+        addFlowActive = true
+        manualFlowActive = false
+        val started = controller.startPrecheck(sn, FlowMode.ADD_DEVICE, attachLocation = false)
+        val flags = FixLogic.precheckFlagsAfterSubmit(FlowMode.ADD_DEVICE, tokenPresent = true, precheckStarted = started)
+        manualFlowActive = flags.manualFlowActive
+        addFlowActive = flags.addFlowActive
+        if (!started) {
+            toast("当前流程正在进行中，无法重复启动")
+            return false
+        }
+        // 扫码直进预检时，08A 放在当前页之上，11B 取消可清栈回来源
+        if (flags.shouldPushLoading && router.topTag != TAG_FLOW_LOADING && router.topScreen !is SnPrecheckLoadingScreen) {
+            router.push(AppRoute.CHECKING, SnPrecheckLoadingScreen(this, FlowMode.ADD_DEVICE) { cancelAddFlowToOrigin() }, TAG_FLOW_LOADING)
+        }
+        return true
+    }
+
+    private fun hasUsableToken(): Boolean {
+        val present = FixLogic.hasUsableToken(tokenStore.loadToken())
+        hasToken = present
+        return present
+    }
+
+    private fun stackContainsTag(tag: String): Boolean = router.tags.contains(tag)
+
+    private fun cancelAddFlowToOrigin() {
+        val origin = addOriginTag
+        clearTransientChainFlags()
+        controller.resetToHome()
+        when {
+            origin == TAG_DEVICES && stackContainsTag(TAG_DEVICES) -> router.finishFlowToTag(TAG_DEVICES)
+            origin != ScreenRouter.BASE_TAG && stackContainsTag(origin) -> router.finishFlowToTag(origin)
+            else -> {
+                router.clearToBase()
+                val route = AppRoute.HOME
+                val base = screenFor(route)
+                router.setBase(route, base)
+                base.render(controller.state.value)
+            }
+        }
+        renderChrome(controller.state.value)
+    }
+
+    private fun cancelManualFlowToInput() {
+        clearTransientChainFlags()
+        d2FromManualFlow = false
+        controller.resetToHome()
+        if (!router.finishFlowToTag(TAG_SN_START)) {
+            router.clearToBase()
+            val base = screenFor(AppRoute.HOME)
+            router.setBase(AppRoute.HOME, base)
+            base.render(controller.state.value)
+        }
+        renderChrome(controller.state.value)
+    }
+
+    private fun handleRetryTimeoutStart() {
+        when (val result = controller.confirmPrecheckAndOpenD2()) {
+            is ActionResult.Accepted -> Unit
+            is ActionResult.Rejected -> toast(result.reason)
+        }
+    }
+
+    private fun handleRetryLocation() {
+        if (!hasLocationPermission()) {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+            return
+        }
+        if (!controller.retryLocation()) {
+            toast("当前无法重新获取定位，请返回主页重试")
+        }
+    }
+
+    private fun handleRequestLocationPermission() {
+        if (hasLocationPermission()) {
+            if (!controller.retryLocation()) {
+                toast("当前无法重新获取定位，请返回主页重试")
+            }
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    private fun onResultLeft() {
+        when (router.baseRoute) {
+            AppRoute.ENDED -> controller.resetToHome()
+            AppRoute.REMOTE_END_ACCEPTED -> {
+                resetHomeForCurrentFlow()
+                openGuideFromSession()
+            }
+            else -> Unit
+        }
+    }
+
+    private fun onResultRight() {
+        when (router.baseRoute) {
+            AppRoute.ENDED -> {
+                val restartAction = SessionExitPolicy.decideEndedRestart(
+                    hasToken = hasUsableToken(),
+                    hasDevice = deviceStore.defaultSn() != null,
+                    isStartLocked = controller.state.value.isStartLocked,
+                    sn = controller.state.value.sn
+                )
+                when (restartAction) {
+                    SessionExitPolicy.RestartAction.REJECT_LOCKED -> {
+                        toast("当前已有进行中的启动或用水流程，请勿重复启动")
+                        return
+                    }
+                    SessionExitPolicy.RestartAction.OPEN_LOGIN -> {
+                        openAccount()
+                        return
+                    }
+                    SessionExitPolicy.RestartAction.ADD_DEVICE -> {
+                        controller.resetToHome()
+                        launchScan(ScanMode.ADD)
+                        return
+                    }
+                    SessionExitPolicy.RestartAction.START_PRECHECK -> Unit
+                }
+                val sn = controller.state.value.sn
+                if (sn.isBlank() || !controller.startPrecheck(sn, FlowMode.NORMAL_START, attachLocation = true)) {
+                    controller.resetToHome()
+                    toast("无法再次启动，请返回主页重试")
                 }
             }
-            .setNegativeButton("取消", null)
-            .show()
+            AppRoute.REMOTE_END_ACCEPTED -> resetHomeForCurrentFlow()
+            else -> Unit
+        }
+    }
+
+    private fun handleBack() {
+        if (overlayHost.handleBack()) return
+        val top = router.topScreen
+        if (router.depth > 1 && top != null) {
+            if (top.onBack()) return
+            if (router.pop()) return
+        }
+        if (router.pop()) return
+        val route = router.baseRoute ?: AppRoute.HOME
+        val state = controller.state.value
+        val runningChain = state.isStartLocked ||
+            state.stage == SessionStage.TIMEOUT ||
+            state.stage == SessionStage.SYNC_LOST ||
+            state.stage == SessionStage.DEVICE_ERROR ||
+            state.stage == SessionStage.END_FAILED
+        when {
+            runningChain -> toast("退出 App 不会自动停水，可使用底部「结束热水」")
+            addFlowActive -> cancelAddFlowToOrigin()
+            manualFlowActive -> cancelManualFlowToInput()
+            route == AppRoute.HOME -> finish()
+            route == AppRoute.RECOVERY_VERIFYING || route == AppRoute.RECOVERY_UNCONFIRMED -> finish()
+            else -> resetHomeForCurrentFlow()
+        }
+    }
+
+    private fun shouldRunColdStartRecovery(savedInstanceState: Bundle?): Boolean {
+        val sameController = recoveredControllerRef?.get() === controller
+        return SessionExitPolicy.shouldRunColdStartRecovery(
+            savedInstanceStatePresent = savedInstanceState != null,
+            hasSessionClue = deviceStore.loadSessionClue() != null,
+            controllerAlreadyHandled = sameController
+        )
+    }
+
+    private fun resetHomeForCurrentFlow() {
+        val state = controller.state.value
+        controller.resetToHome(clearClue = SessionExitPolicy.shouldClearClueOnHomeReset(state))
+    }
+
+    private fun launchScan(mode: ScanMode) {
+        scanLauncher.launch(
+            Intent(this, ScanActivity::class.java).putExtra(ScanActivity.EXTRA_MODE, mode.wire)
+        )
+    }
+
+    private fun openAppSettings() {
+        startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")
+            )
+        )
+    }
+
+    private fun pushSecondary(route: AppRoute, tag: String, screen: Screen) {
+        router.push(route, screen, tag)
+        screen.render(controller.state.value)
+        renderChrome(controller.state.value)
+    }
+
+    private fun finishFlowToTag(tag: String) {
+        if (!router.finishFlowToTag(tag) && router.topTag != tag) {
+            router.clearToBase()
+        }
+        val top = router.topScreen
+        top?.onShown()
+        top?.render(controller.state.value)
+        renderChrome(controller.state.value)
+    }
+
+    private fun openSettings() {
+        if (router.topTag == TAG_SETTINGS) return
+        pushSecondary(
+            AppRoute.SETTINGS,
+            TAG_SETTINGS,
+            SettingsScreen(
+                context = this,
+                tokenStore = tokenStore,
+                deviceStore = deviceStore,
+                onOpenAccount = { openAccount() },
+                onOpenDevices = { openDevices() },
+                onOpenAppearance = { openAppearance() },
+                onOpenGuide = { openGuideFromSettings() },
+                onOpenAbout = { openAbout() },
+                onBack = { finishFlowToTag(ScreenRouter.BASE_TAG) }
+            )
+        )
+    }
+
+    private fun openAccount() {
+        if (router.topTag == TAG_ACCOUNT) return
+        pushSecondary(AppRoute.ACCOUNT, TAG_ACCOUNT, buildAccountScreen())
+    }
+
+    private fun buildAccountScreen(): AccountScreen = AccountScreen(
+        context = this,
+        tokenStore = tokenStore,
+        deviceStore = deviceStore,
+        controller = controller,
+        scope = lifecycleScope,
+        onTokenChanged = {
+            hasToken = tokenStore.loadToken().isNotBlank()
+            router.topScreen?.let { top ->
+                top.render(controller.state.value)
+            }
+            renderChrome(controller.state.value)
+        },
+        onBack = { finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG) },
+        onFlowFinished = {
+            hasToken = tokenStore.loadToken().isNotBlank()
+            // 登录成功 / 导入 Token 成功统一 finishFlowTo(28)：栈中无 28 时回栈底主页
+            finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+        },
+        onToast = { toast(it) }
+    )
+
+    private fun openAccountViaSettings() {
+        if (stackContainsTag(TAG_ACCOUNT)) return
+        if (!stackContainsTag(TAG_SETTINGS)) openSettings()
+        openAccount()
+    }
+
+    private fun openAppearance() {
+        if (router.topTag == TAG_APPEARANCE) return
+        pushSecondary(
+            AppRoute.APPEARANCE,
+            TAG_APPEARANCE,
+            AppearanceScreen(this, SessionRuntime.themeBridge(this)) {
+                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+            }
+        )
+    }
+
+    private fun openGuideFromSettings() {
+        if (router.topTag == TAG_GUIDE) return
+        pushSecondary(
+            AppRoute.GUIDE,
+            TAG_GUIDE,
+            GuideScreen(this, Phase4Logic.GuideOrigin.SETTINGS) {
+                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+            }
+        )
+    }
+
+    private fun openGuideFromSession() {
+        if (router.topTag == TAG_GUIDE) return
+        pushSecondary(
+            AppRoute.GUIDE,
+            TAG_GUIDE,
+            GuideScreen(this, Phase4Logic.GuideOrigin.SESSION) {
+                clearTransientChainFlags()
+                controller.resetToHome(clearClue = SessionExitPolicy.shouldClearClueOnHomeReset(controller.state.value))
+                router.clearToBase()
+                val base = screenFor(AppRoute.HOME)
+                router.setBase(AppRoute.HOME, base)
+                base.render(controller.state.value)
+                renderChrome(controller.state.value)
+            }
+        )
+    }
+
+    private fun openAbout() {
+        if (router.topTag == TAG_ABOUT) return
+        pushSecondary(
+            AppRoute.ABOUT,
+            TAG_ABOUT,
+            AboutScreen(this) {
+                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+            }
+        )
+    }
+
+    private fun openDevices() {
+        if (router.topTag == TAG_DEVICES) return
+        val originTag = router.topTag ?: ScreenRouter.BASE_TAG
+        pushSecondary(
+            AppRoute.DEVICES,
+            TAG_DEVICES,
+            DevicesManageScreen(
+                context = this,
+                deviceStore = deviceStore,
+                onBack = { finishFlowToTag(originTag) },
+                onScanAdd = {
+                    addOriginTag = TAG_DEVICES
+                    launchScan(ScanMode.ADD)
+                },
+                onManualAdd = {
+                    addOriginTag = TAG_DEVICES
+                    openSnInput(FlowMode.ADD_DEVICE)
+                },
+                onOpenDetail = { sn -> openDeviceDetail(sn) },
+                onToast = { toast(it) }
+            )
+        )
+    }
+
+    private fun openDeviceDetail(sn: String) {
+        pushSecondary(
+            AppRoute.DEVICE_DETAIL,
+            TAG_DEVICE_DETAIL + "_" + sn,
+            DeviceDetailScreen(
+                context = this,
+                deviceStore = deviceStore,
+                tokenStore = tokenStore,
+                sn = sn,
+                scope = lifecycleScope,
+                onBackToManage = { finishFlowToTag(TAG_DEVICES) },
+                onRemoved = { finishFlowToTag(TAG_DEVICES) },
+                onToast = { toast(it) }
+            )
+        )
+    }
+
+    private fun openPointsPlaceholder() {
+        pushSecondary(
+            AppRoute.POINTS_CENTER,
+            TAG_POINTS,
+            PlaceholderScreen(this, "积分中心", "积分与签到接口尚未接入，将在后续版本提供。当前页面仅展示占位信息，不调用任何积分接口。") {
+                router.pop()
+            }
+        )
+    }
+
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun FlowMode.toScanMode(): ScanMode = when (this) {
+        FlowMode.ADD_DEVICE -> ScanMode.ADD
+        FlowMode.STOP_ONLY -> ScanMode.STOP
+        FlowMode.NORMAL_START -> ScanMode.START
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 }
+

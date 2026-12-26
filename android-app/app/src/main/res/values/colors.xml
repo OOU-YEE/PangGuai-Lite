@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      命名色值资源表（对照 Pixso 变量集合 8:1286）。
+      说明：组件运行时唯一生效色源是 ThemePalette（Kotlin 槽位表）；
+      colors.xml 供启动窗口底色、themes.xml 初始色值与系统资源引用使用。
+    -->
+    <!-- 恒定色 -->
+    <color name="palette_control_track">#141615</color>
+    <color name="palette_on_control_track">#F2F1ED</color>
+    <color name="palette_on_danger">#FFFFFF</color>
+    <color name="palette_scrim">#73141615</color>
+    <color name="palette_dark_bg">#141615</color>
+    <color name="palette_dark_surface">#1D201E</color>
+    <color name="palette_dark_border">#2E322F</color>
+    <color name="palette_dark_surface_muted">#2A2E2B</color>
+    <color name="palette_on_dark_primary">#F2F1ED</color>
+    <color name="palette_on_dark_secondary">#B8B5AD</color>
+    <color name="palette_brand_mark_bg">#22201D</color>
+    <color name="palette_brand_mark_fg">#F3F1EC</color>
+    <color name="palette_transparent">#00000000</color>
+
+    <!-- 浅色暖石 WarmStone -->
+    <color name="warm_page_bg">#F3F1EC</color>
+    <color name="warm_surface">#FFFFFF</color>
+    <color name="warm_surface_subtle">#EAE7E0</color>
+    <color name="warm_surface_input">#F5F3EE</color>
+    <color name="warm_border">#E8E5DD</color>
+    <color name="warm_border_strong">#D5D1C8</color>
+    <color name="warm_text_primary">#1C1B18</color>
+    <color name="warm_text_secondary">#3E3C37</color>
+    <color name="warm_text_body">#5E5B55</color>
+    <color name="warm_text_muted">#6B6760</color>
+    <color name="warm_text_disabled">#78736B</color>
+    <color name="warm_brand">#22201D</color>
+    <color name="warm_brand_pressed">#3B3833</color>
+    <color name="warm_brand_soft">#EAE7E0</color>
+    <color name="warm_brand_border">#D5D1C8</color>
+    <color name="warm_on_brand">#FFFFFF</color>
+    <color name="warm_danger">#B55446</color>
+    <color name="warm_danger_text">#A8473A</color>
+    <color name="warm_danger_soft">#F8EEEB</color>
+    <color name="warm_warning_soft">#F6EFE2</color>
+    <color name="warm_warning_dot">#C4832A</color>
+    <color name="warm_sage">#5B8C72</color>
+    <color name="warm_sage_soft">#E4EFE8</color>
+
+    <!-- 暗色墨玉 InkDark -->
+    <color name="ink_page_bg">#000000</color>
+    <color name="ink_surface">#1C1C1C</color>
+    <color name="ink_surface_subtle">#2A2A2A</color>
+    <color name="ink_surface_input">#242424</color>
+    <color name="ink_border">#2E2E2E</color>
+    <color name="ink_border_strong">#3D3D3D</color>
+    <color name="ink_text_primary">#F2F1ED</color>
+    <color name="ink_text_secondary">#D4D2CC</color>
+    <color name="ink_text_body">#C8C5BE</color>
+    <color name="ink_text_muted">#97948D</color>
+    <color name="ink_text_disabled">#8E8C86</color>
+    <color name="ink_brand">#F0EFEA</color>
+    <color name="ink_brand_pressed">#D8D6CF</color>
+    <color name="ink_brand_soft">#2A2A2A</color>
+    <color name="ink_brand_border">#3D3D3D</color>
+    <color name="ink_on_brand">#141414</color>
+    <color name="ink_danger">#BD4D40</color>
+    <color name="ink_danger_text">#E07A6C</color>
+    <color name="ink_danger_soft">#2B1916</color>
+    <color name="ink_warning_soft">#2A2318</color>
+    <color name="ink_warning_dot">#D69A45</color>
+    <color name="ink_sage">#6FA889</color>
+    <color name="ink_sage_soft">#1C2B23</color>
+</resources>

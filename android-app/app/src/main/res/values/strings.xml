@@ -1,3 +1,5 @@
 <resources>
-    <string name="app_name">淋浴轻量版</string>
+    <string name="app_name">月半Lite</string>
+    <string name="action_back">返回</string>
+    <string name="action_settings">设置</string>
 </resources>
