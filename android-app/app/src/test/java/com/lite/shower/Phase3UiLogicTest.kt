@@ -165,7 +165,7 @@ class Phase3UiLogicTest {
         assertEquals("1:01:01", DisplayFormat.formatElapsed(3_661_000L))
         assertEquals("31.23042, 121.47370", DisplayFormat.formatCoordinate(31.230416, 121.473701))
         assertEquals("ABC", DisplayFormat.maskSn("ABC"))
-        assertEquals("…00001", DisplayFormat.maskSn("SN123456789015442"))
+        assertEquals("…15442", DisplayFormat.maskSn("SN123456789015442"))
 
         val sku = SkuInfo(
             skuId = "SKU_10023",
