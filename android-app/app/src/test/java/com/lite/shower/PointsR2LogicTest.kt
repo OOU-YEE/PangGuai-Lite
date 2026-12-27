@@ -1,6 +1,5 @@
 package com.lite.shower
 
-import android.content.SharedPreferences
 import com.lite.shower.data.DailyStatsData
 import com.lite.shower.data.PointsDataSource
 import com.lite.shower.data.PointsFetch
@@ -18,7 +17,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.lang.reflect.Proxy
 
 class PointsR2LogicTest {
 
@@ -140,12 +138,12 @@ class PointsR2LogicTest {
         currentToken = "TOK_A"
         repo.ensureActivityId()
         currentToken = "TOK_B"
-        val seenDuringRefresh = mutableListOf<String>()
+        val seenAfterRefresh = mutableListOf<String>()
         repo.refresh(includeDailyStats = false)
         val bAgain = repo.ensureActivityId()
-        seenDuringRefresh.add(bAgain.value?.activityId.orEmpty())
-        assertEquals(listOf("ACT_B"), seenDuringRefresh)
-        assertFalse(seenDuringRefresh.contains("ACT_A"))
+        seenAfterRefresh.add(bAgain.value?.activityId.orEmpty())
+        assertEquals(listOf("ACT_B"), seenAfterRefresh)
+        assertFalse(seenAfterRefresh.contains("ACT_A"))
     }
 
     @Test

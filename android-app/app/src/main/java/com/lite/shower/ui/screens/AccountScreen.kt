@@ -421,6 +421,7 @@ class AccountScreen(
     }
 
     private fun clearToken() {
+        if (closedOrDisposed()) return
         tokenStore.clear()
         SessionRuntime.syncTokenFromStore()
         tokenInput?.setText("")

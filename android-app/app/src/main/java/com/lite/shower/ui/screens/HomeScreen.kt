@@ -59,15 +59,24 @@ class HomeScreen(
     }
 
     private var lastKey: String = ""
-    private var lastRequestedToken: String? = null
-    private var lastFetchAtMs: Long = 0L
-    private var fetchGeneration: Int = 0
     private var disposed: Boolean = false
     private val effectiveScope: CoroutineScope? get() = scope
     private val source: OrdersDataSource get() =
         OrdersDataSource.debugOverride() ?: ordersSource ?: QiekjOrdersDataSource(tokenProvider)
 
-    private var homeOrders = HomeOrdersSnapshot(loggedIn = hasToken())
+    private val ordersController by lazy {
+        HomeOrdersFetchController(
+            scopeProvider = { effectiveScope },
+            hasDefaultDevice = { deviceStore.defaultDevice() != null },
+            tokenProvider = { tokenProvider() },
+            nowMsProvider = { nowMsProvider() },
+            sourceProvider = { source },
+            disposedProvider = { disposed },
+            initialLoggedIn = hasToken(),
+            onChanged = { applyHomeOrdersToViews() }
+        )
+    }
+    private val homeOrders: HomeOrdersSnapshot get() = ordersController.homeOrders
     private var lastUsedView: TextView? = null
     private var ordersTileView: HomeTileView? = null
     private var pointsTileView: HomeTileView? = null
@@ -188,48 +197,7 @@ class HomeScreen(
     }
 
     private fun refreshOrders(force: Boolean = false) {
-        val activeScope = effectiveScope ?: return
-        if (deviceStore.defaultDevice() == null) return
-        val token = tokenProvider().trim()
-        if (token.isEmpty()) {
-            lastRequestedToken = null
-            fetchGeneration++
-            if (homeOrders.loggedIn || homeOrders.loading || homeOrders.latest != null || homeOrders.failed) {
-                homeOrders = HomeOrdersSnapshot(loggedIn = false)
-                applyHomeOrdersToViews()
-            }
-            return
-        }
-        val now = nowMsProvider()
-        if (!force && token == lastRequestedToken && (now - lastFetchAtMs < 1500L)) return
-        lastRequestedToken = token
-        lastFetchAtMs = now
-        val generation = ++fetchGeneration
-        if (homeOrders.latest == null && !homeOrders.failed) {
-            homeOrders = homeOrders.copy(loading = true)
-            applyHomeOrdersToViews()
-        }
-        activeScope.launch {
-            val result = try {
-                source.orderList(page = 1, pageSize = OrdersLogic.PAGE_SIZE, orderStatus = "", displayTag = OrdersLogic.DISPLAY_TAG_SHOWER)
-            } catch (_: Exception) {
-                null
-            }
-            if (!OrdersLogic.shouldAcceptHomeOrdersResult(disposed, generation, fetchGeneration)) return@launch
-            homeOrders = if (result != null && result.ok && result.data != null) {
-                val merged = OrdersLogic.mergeAdditionalOrders(result.data.items)
-                HomeOrdersSnapshot(
-                    loggedIn = true,
-                    total = result.data.total,
-                    latest = merged.firstOrNull(),
-                    loadedCount = merged.size,
-                    hasMore = result.data.rawCount >= OrdersLogic.PAGE_SIZE
-                )
-            } else {
-                HomeOrdersSnapshot(loggedIn = true, failed = true)
-            }
-            applyHomeOrdersToViews()
-        }
+        ordersController.refreshOrders(force)
     }
 
     private fun applyHomeOrdersToViews() {

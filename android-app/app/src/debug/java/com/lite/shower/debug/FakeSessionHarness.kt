@@ -74,6 +74,7 @@ object FakeSessionRuntime {
     @Volatile var pointsScenario: String = "normal"
     @Volatile var isCaptchaDelayMs: Long = 150L
     @Volatile var rawDailyStatsJson: String? = null
+    @Volatile var pointsStatsDelayMs: Long = 0L
     @Volatile var lastDailyStatsParserTrace: String = ""
     @Volatile var lastDoSignInTokenSuffix: String = ""
     @Volatile var lastDoSignInActivityId: String = ""
@@ -123,6 +124,7 @@ object FakeSessionRuntime {
         pointsScenario = "normal"
         isCaptchaDelayMs = 150L
         rawDailyStatsJson = null
+        pointsStatsDelayMs = 0L
         lastDailyStatsParserTrace = ""
         lastDoSignInTokenSuffix = ""
         lastDoSignInActivityId = ""
@@ -304,6 +306,8 @@ private fun buildDebugPointsSource(scenario: String): PointsDataSource {
             if (scenario == "token_switch_slow") {
                 return accountSwitchStats(token)
             }
+            val extraDelay = FakeSessionRuntime.pointsStatsDelayMs
+            if (extraDelay > 0L) delay(extraDelay)
             val raw = FakeSessionRuntime.rawDailyStatsJson ?: return delegate.dailStatistics(token)
             val apiResult = try {
                 val obj = org.json.JSONObject(raw)
@@ -894,13 +898,19 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                         FakeSessionRuntime.lastDailyStatsParserTrace = ""
                         val scenario = intent.getStringExtra("pointsScenario") ?: FakeSessionRuntime.pointsScenario
                         wireFakePointsScenario(scenario)
-                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
-                        act?.runOnUiThread {
-                            val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
-                            val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
-                            router.topScreen?.onShown()
+                        if (!intent.getBooleanExtra("noRefresh", false)) {
+                            val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                            act?.runOnUiThread {
+                                val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
+                                val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                                router.topScreen?.onShown()
+                            }
                         }
                         Log.i(FakeSessionRuntime.TAG, "RAW_DAILY_SET hasRaw=${FakeSessionRuntime.rawDailyStatsJson != null} scenario=$scenario")
+                    }
+                    "set_points_stats_delay" -> {
+                        FakeSessionRuntime.pointsStatsDelayMs = intent.getLongExtra("delayMs", 0L)
+                        Log.i(FakeSessionRuntime.TAG, "POINTS_STATS_DELAY_SET ms=${FakeSessionRuntime.pointsStatsDelayMs}")
                     }
                     "set_is_captcha_delay" -> {
                         FakeSessionRuntime.isCaptchaDelayMs = intent.getLongExtra("delayMs", 150L)

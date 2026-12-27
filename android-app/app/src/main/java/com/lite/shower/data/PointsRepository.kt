@@ -308,6 +308,8 @@ class PointsRepository(
         update(PointsSnapshot(loggedIn = false))
     }
 
+    // 主线程受限约定：所有调用方（refresh / ensureActivityId / invalidateForLogout）与 token 写入均在主线程串行执行，
+    // 检查 activityIdOwnerToken 与写入 snapshot 之间无挂起点（suspend 调用均在写入之后），因此配对检查-写入等价原子，无需加锁。
     @Volatile
     private var activityIdOwnerToken: String = ""
 
@@ -332,6 +334,7 @@ class PointsRepository(
             snapshot.copy(
                 loggedIn = true,
                 loading = true,
+                dailyStatsLoading = if (includeDailyStats) true else snapshot.dailyStatsLoading,
                 actionError = "",
                 activityId = if (ownerMismatch) "" else snapshot.activityId,
                 signDays = if (ownerMismatch) null else snapshot.signDays
@@ -386,6 +389,7 @@ class PointsRepository(
             val latest = snapshot
             update(
                 latest.copy(
+                    dailyStatsLoading = false,
                     dailyStatsFailed = stats?.ok != true,
                     dailyEarned = if (stats?.ok == true) stats.value?.dailyEarned else null,
                     dailyUnearned = if (stats?.ok == true) stats.value?.dailyUnearned else null

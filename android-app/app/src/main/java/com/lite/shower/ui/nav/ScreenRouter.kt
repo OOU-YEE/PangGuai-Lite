@@ -92,6 +92,7 @@ class ScreenRouter(private val container: FrameLayout) {
         val entry = stack.removeAt(stack.lastIndex)
         entry.screen.onDispose()
         val view = entry.screen.rootView
+        blockSlidingTouches(view)
         val width = if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
         view.animate().cancel()
         view.animate()
@@ -116,6 +117,7 @@ class ScreenRouter(private val container: FrameLayout) {
         }
         val width = if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
         removedViews.asReversed().forEach { view ->
+            blockSlidingTouches(view)
             view.animate().cancel()
             view.animate()
                 .translationX(width.toFloat())
@@ -127,6 +129,13 @@ class ScreenRouter(private val container: FrameLayout) {
         stack.lastOrNull()?.screen?.onShown()
         onStackChanged?.invoke()
         return true
+    }
+
+    private fun blockSlidingTouches(view: View) {
+        view.setOnTouchListener { _, _ -> true }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) blockSlidingTouches(view.getChildAt(i))
+        }
     }
 
     fun clearToBase() {

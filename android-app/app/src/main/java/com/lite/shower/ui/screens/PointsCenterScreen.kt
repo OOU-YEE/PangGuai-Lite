@@ -37,6 +37,7 @@ class PointsCenterScreen(
 
     private var disposed = false
     private var generation = 0
+    private var initialRefreshStarted = false
     private var signingIn = false
     private var captchaOpen = false
     private var cardView: com.lite.shower.ui.components.PointsCardView? = null
@@ -51,12 +52,14 @@ class PointsCenterScreen(
 
     override fun onShown() {
         disposed = false
+        initialRefreshStarted = true
         repository.addListener(repoListener)
         refresh(force = true)
     }
 
     override fun onDispose() {
         disposed = true
+        initialRefreshStarted = false
         generation++
         cardView = null
         statsGroup = null
@@ -68,7 +71,12 @@ class PointsCenterScreen(
     override fun render(state: SessionState) {
         disposed = false
         repository.addListener(repoListener)
-        if (cardView == null) renderContent()
+        if (!initialRefreshStarted) {
+            initialRefreshStarted = true
+            refresh(force = true)
+        } else if (cardView == null) {
+            renderContent()
+        }
     }
 
     private fun renderContent() {
@@ -91,7 +99,7 @@ class PointsCenterScreen(
         )
         rebuildStatsRows(snap)
         footerNoteView?.text = buildDailyNote(snap)
-        retryBtn?.visibility = if (!snap.loading && snap.loggedIn && (snap.balanceFailed || snap.signedToday == null)) {
+        retryBtn?.visibility = if (PointsLogic.shouldShowCenterRetry(snap)) {
             android.view.View.VISIBLE
         } else {
             android.view.View.GONE
@@ -140,7 +148,7 @@ class PointsCenterScreen(
     private fun rebuildStatsRows(snap: PointsSnapshot) {
         val group = statsGroup ?: return
         group.removeAllViews()
-        val rows = buildDailyRows(snap)
+        val rows = PointsLogic.centerDailyRows(snap)
         rows.forEachIndexed { idx, item ->
             val row = PointsWidgets.detailRow(
                 ctx = context,
@@ -160,27 +168,11 @@ class PointsCenterScreen(
         }
     }
 
-    private data class RowItem(val positive: Boolean, val title: String, val subtitle: String, val value: String, val tag: String)
-
-    private fun buildDailyRows(snap: PointsSnapshot): List<RowItem> {
-        val list = mutableListOf<RowItem>()
-        if (snap.dailyEarned != null && snap.dailyUnearned != null && !snap.dailyStatsFailed) {
-            list.add(RowItem(true, "今日已获积分", "日统计累计入账", "+${snap.dailyEarned}", "points_daily_earned_row"))
-            list.add(RowItem(true, "今日待获积分", "完成任务可再获得", "${snap.dailyUnearned}", "points_daily_unearned_row"))
-        } else {
-            list.add(RowItem(true, "今日已获积分", "日统计加载失败", "—", "points_daily_earned_fallback_row"))
-            list.add(RowItem(true, "今日待获积分", "日统计加载失败", "—", "points_daily_unearned_fallback_row"))
-        }
-        if (!snap.cumulateIntegralText.isNullOrBlank() && snap.balanceLoaded && !snap.balanceFailed) {
-            list.add(RowItem(true, "累计积分", "账户历史累计口径", snap.cumulateIntegralText, "points_cumulate_row"))
-        }
-        return list
-    }
-
     private fun buildDailyNote(snap: PointsSnapshot): String {
         val base = "注：明细为今日积分日统计口径（非逐笔流水），余额与签到以服务端为准。"
-        return if (snap.dailyUnearned != null && !snap.dailyStatsFailed) {
-            val est = PointsLogic.fallbackStatYuan(snap.dailyUnearned.toLong())
+        val unearned = snap.dailyUnearned
+        return if (unearned != null && PointsLogic.shouldShowDailyEstimateNote(snap)) {
+            val est = PointsLogic.fallbackStatYuan(unearned.toLong())
             "$base 今日待获积分按 1 元=400 积分估算约合 $est 元（仅估算，非承诺）。"
         } else base
     }

@@ -123,11 +123,47 @@ object PointsLogic {
         if (errorMsg.contains("签到请求正在处理中")) return false
         return true
     }
+
+    fun shouldShowCenterRetry(s: PointsSnapshot): Boolean =
+        !s.loading && !s.dailyStatsLoading && s.loggedIn && (s.balanceFailed || s.signedToday == null || s.dailyStatsFailed)
+
+    fun centerDailyRows(s: PointsSnapshot): List<PointsDailyRowModel> {
+        val list = mutableListOf<PointsDailyRowModel>()
+        when {
+            !s.dailyStatsFailed && s.dailyEarned != null && s.dailyUnearned != null -> {
+                list.add(PointsDailyRowModel(true, "今日已获积分", "日统计累计入账", "+${s.dailyEarned}", "points_daily_earned_row"))
+                list.add(PointsDailyRowModel(true, "今日待获积分", "完成任务可再获得", "${s.dailyUnearned}", "points_daily_unearned_row"))
+            }
+            (s.loading || s.dailyStatsLoading) && s.dailyEarned == null && !s.dailyStatsFailed -> {
+                list.add(PointsDailyRowModel(true, "今日已获积分", "加载中…", "—", "points_daily_earned_loading_row"))
+                list.add(PointsDailyRowModel(true, "今日待获积分", "加载中…", "—", "points_daily_unearned_loading_row"))
+            }
+            else -> {
+                list.add(PointsDailyRowModel(true, "今日已获积分", "日统计加载失败", "—", "points_daily_earned_fallback_row"))
+                list.add(PointsDailyRowModel(true, "今日待获积分", "日统计加载失败", "—", "points_daily_unearned_fallback_row"))
+            }
+        }
+        if (!s.cumulateIntegralText.isNullOrBlank() && s.balanceLoaded && !s.balanceFailed) {
+            list.add(PointsDailyRowModel(true, "累计积分", "账户历史累计口径", s.cumulateIntegralText, "points_cumulate_row"))
+        }
+        return list
+    }
+
+    fun shouldShowDailyEstimateNote(s: PointsSnapshot): Boolean =
+        !s.loading && !s.dailyStatsLoading && s.dailyUnearned != null && !s.dailyStatsFailed
 }
 
 data class PointsDailyStatsValue(
     val dailyEarned: Int,
     val dailyUnearned: Int
+)
+
+data class PointsDailyRowModel(
+    val positive: Boolean,
+    val title: String,
+    val subtitle: String,
+    val value: String,
+    val tag: String
 )
 
 enum class PointsTileBottomKind { PILL_SAGE, PILL_WARNING, PILL_NEUTRAL, LINK }
@@ -153,6 +189,7 @@ data class PointsSnapshot(
     val dailyEarned: Int? = null,
     val dailyUnearned: Int? = null,
     val dailyStatsFailed: Boolean = false,
+    val dailyStatsLoading: Boolean = false,
     val balanceError: String = "",
     val signStatusError: String = "",
     val actionError: String = "",

@@ -1,10 +1,82 @@
 package com.lite.shower.ui.screens
 
+import com.lite.shower.data.OrdersDataSource
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/** HomeScreen 订单刷新真实编排（纯 Kotlin 状态与代际守卫，供 HomeScreen 调用并由 JVM 直测）。 */
+class HomeOrdersFetchController(
+    private val scopeProvider: () -> CoroutineScope?,
+    private val hasDefaultDevice: () -> Boolean,
+    private val tokenProvider: () -> String,
+    private val nowMsProvider: () -> Long,
+    private val sourceProvider: () -> OrdersDataSource,
+    private val disposedProvider: () -> Boolean,
+    initialLoggedIn: Boolean = false,
+    private val onChanged: () -> Unit = {}
+) {
+    var homeOrders: HomeOrdersSnapshot = HomeOrdersSnapshot(loggedIn = initialLoggedIn)
+        private set
+    private var lastRequestedToken: String? = null
+    private var lastFetchAtMs: Long = 0L
+    var fetchGeneration: Int = 0
+        private set
+
+    fun refreshOrders(force: Boolean = false) {
+        val activeScope = scopeProvider() ?: return
+        if (!hasDefaultDevice()) return
+        val token = tokenProvider().trim()
+        if (token.isEmpty()) {
+            lastRequestedToken = null
+            fetchGeneration++
+            if (homeOrders.loggedIn || homeOrders.loading || homeOrders.latest != null || homeOrders.failed) {
+                homeOrders = HomeOrdersSnapshot(loggedIn = false)
+                onChanged()
+            }
+            return
+        }
+        val now = nowMsProvider()
+        if (!force && token == lastRequestedToken && (now - lastFetchAtMs < 1500L)) return
+        lastRequestedToken = token
+        lastFetchAtMs = now
+        val generation = ++fetchGeneration
+        if (homeOrders.latest == null && !homeOrders.failed) {
+            homeOrders = homeOrders.copy(loading = true)
+            onChanged()
+        }
+        activeScope.launch {
+            val result = try {
+                sourceProvider().orderList(
+                    page = 1,
+                    pageSize = OrdersLogic.PAGE_SIZE,
+                    orderStatus = "",
+                    displayTag = OrdersLogic.DISPLAY_TAG_SHOWER
+                )
+            } catch (_: Exception) {
+                null
+            }
+            if (!OrdersLogic.shouldAcceptHomeOrdersResult(disposedProvider(), generation, fetchGeneration)) return@launch
+            homeOrders = if (result != null && result.ok && result.data != null) {
+                val merged = OrdersLogic.mergeAdditionalOrders(result.data.items)
+                HomeOrdersSnapshot(
+                    loggedIn = true,
+                    total = result.data.total,
+                    latest = merged.firstOrNull(),
+                    loadedCount = merged.size,
+                    hasMore = result.data.rawCount >= OrdersLogic.PAGE_SIZE
+                )
+            } else {
+                HomeOrdersSnapshot(loggedIn = true, failed = true)
+            }
+            onChanged()
+        }
+    }
+}
 
 data class OrderTradeItemSummary(
     val realPrice: String = "",
@@ -438,6 +510,10 @@ object OrdersLogic {
         val seen = HashSet<String>()
         val out = ArrayList<OrderItemSummary>(items.size)
         for (item in items) {
+            if (item.id.trim().isEmpty() && item.orderNo.trim().isEmpty()) {
+                out.add(item)
+                continue
+            }
             val key = item.id.trim().ifEmpty { "orderNo:${item.orderNo}" }
             if (seen.add(key)) out.add(item)
         }
