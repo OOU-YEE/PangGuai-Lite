@@ -108,11 +108,21 @@ class ScreenRouter(private val container: FrameLayout) {
     fun finishFlowToTag(targetTag: String?): Boolean {
         val index = stack.indexOfLast { it.tag == targetTag }
         if (index < 0 || index >= stack.size - 1) return false
+        val removedViews = mutableListOf<View>()
         while (stack.size - 1 > index) {
             val removed = stack.removeAt(stack.lastIndex)
             removed.screen.onDispose()
-            removed.screen.rootView.animate().cancel()
-            container.removeView(removed.screen.rootView)
+            removedViews.add(removed.screen.rootView)
+        }
+        val width = if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
+        removedViews.asReversed().forEach { view ->
+            view.animate().cancel()
+            view.animate()
+                .translationX(width.toFloat())
+                .setDuration(SLIDE_MS)
+                .setInterpolator(EASE_OUT_CUBIC)
+                .withEndAction { container.removeView(view) }
+                .start()
         }
         stack.lastOrNull()?.screen?.onShown()
         onStackChanged?.invoke()

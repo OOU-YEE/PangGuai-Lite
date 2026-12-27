@@ -34,7 +34,8 @@ data class SavedDevice(
     val payment: String = "",
     val supportAppUserFinish: Boolean? = null,
     val lastPrecheckSummary: String = "",
-    val lastPrecheckAt: Long = 0L
+    val lastPrecheckAt: Long = 0L,
+    val customName: Boolean = false
 )
 
 data class SessionClue(
@@ -79,9 +80,15 @@ class DeviceStore(private val kv: KeyValueStore) {
                 val obj = item as? Map<*, *> ?: return@mapNotNull null
                 val sn = (obj["sn"] as? String).orEmpty()
                 if (sn.isEmpty()) return@mapNotNull null
+                val parsedName = (obj["name"] as? String).orEmpty().ifBlank { defaultDeviceName(sn) }
+                val parsedCustom = if (obj.containsKey("customName")) {
+                    obj["customName"] as? Boolean ?: false
+                } else {
+                    !isTailFallbackName(parsedName)
+                }
                 SavedDevice(
                     sn = sn,
-                    name = (obj["name"] as? String).orEmpty().ifBlank { defaultDeviceName(sn) },
+                    name = parsedName,
                     skuId = (obj["skuId"] as? String).orEmpty(),
                     skuLabel = (obj["skuLabel"] as? String).orEmpty(),
                     referencePrice = (obj["referencePrice"] as? String).orEmpty(),
@@ -90,7 +97,8 @@ class DeviceStore(private val kv: KeyValueStore) {
                     payment = (obj["payment"] as? String).orEmpty(),
                     supportAppUserFinish = obj["supportAppUserFinish"] as? Boolean,
                     lastPrecheckSummary = (obj["lastPrecheckSummary"] as? String).orEmpty(),
-                    lastPrecheckAt = (obj["lastPrecheckAt"] as? Number)?.toLong() ?: 0L
+                    lastPrecheckAt = (obj["lastPrecheckAt"] as? Number)?.toLong() ?: 0L,
+                    customName = parsedCustom
                 )
             }
         } catch (_: Exception) {
@@ -117,11 +125,20 @@ class DeviceStore(private val kv: KeyValueStore) {
         val existing = if (existingIndex >= 0) current[existingIndex] else null
         val merged = if (existing != null) {
             cleaned.copy(
-                name = cleaned.name.ifBlank { existing.name },
+                name = when {
+                    existing.customName && existing.name.isNotBlank() -> existing.name
+                    cleaned.name.isNotBlank() -> cleaned.name
+                    existing.name.isNotBlank() -> existing.name
+                    else -> defaultDeviceName(cleaned.sn)
+                },
+                customName = existing.customName || cleaned.customName,
                 skuId = cleaned.skuId.ifBlank { existing.skuId }
             )
         } else {
-            cleaned.copy(name = cleaned.name.ifBlank { defaultDeviceName(cleaned.sn) })
+            cleaned.copy(
+                name = cleaned.name.ifBlank { defaultDeviceName(cleaned.sn) },
+                customName = cleaned.customName
+            )
         }
         if (existingIndex >= 0) current[existingIndex] = merged else current.add(merged)
         persistDevices(current)
@@ -136,9 +153,17 @@ class DeviceStore(private val kv: KeyValueStore) {
         val chosenSku = pre.skus.firstOrNull { it.skuId == previous?.skuId && it.skuId.isNotEmpty() }
             ?: pre.skus.firstOrNull { it.skuId == pre.skuId }
         val label = chosenSku?.let { it.feature.ifBlank { it.name } }.orEmpty()
+        val serverName = pre.deviceName.trim().takeIf { it.isNotEmpty() && it != "null" }
+        val resolvedName = when {
+            previous?.customName == true && previous.name.isNotBlank() -> previous.name
+            !serverName.isNullOrEmpty() -> serverName
+            !previous?.name.isNullOrBlank() -> previous!!.name
+            else -> defaultDeviceName(pre.sn)
+        }
         val saved = SavedDevice(
             sn = pre.sn,
-            name = previous?.name?.takeIf { it.isNotBlank() } ?: defaultDeviceName(pre.sn),
+            name = resolvedName,
+            customName = previous?.customName ?: false,
             skuId = chosenSku?.skuId ?: pre.skuId,
             skuLabel = label.ifBlank { previous?.skuLabel.orEmpty() },
             referencePrice = chosenSku?.price ?: previous?.referencePrice.orEmpty(),
@@ -170,7 +195,7 @@ class DeviceStore(private val kv: KeyValueStore) {
         val current = listDevices().toMutableList()
         val index = current.indexOfFirst { it.sn == sn }
         if (index < 0 || newName.isBlank()) return false
-        current[index] = current[index].copy(name = newName.trim())
+        current[index] = current[index].copy(name = newName.trim(), customName = true)
         persistDevices(current)
         return true
     }
@@ -257,7 +282,8 @@ class DeviceStore(private val kv: KeyValueStore) {
                 "payment" to d.payment,
                 "supportAppUserFinish" to d.supportAppUserFinish,
                 "lastPrecheckSummary" to d.lastPrecheckSummary,
-                "lastPrecheckAt" to d.lastPrecheckAt
+                "lastPrecheckAt" to d.lastPrecheckAt,
+                "customName" to d.customName
             )
         }
         kv.putString(KEY_DEVICES, MiniJson.stringify(arr))
@@ -266,6 +292,10 @@ class DeviceStore(private val kv: KeyValueStore) {
     private fun defaultDeviceName(sn: String): String {
         val tail = sn.takeLast(5)
         return "淋浴设备 · 尾号 $tail"
+    }
+
+    private fun isTailFallbackName(name: String): Boolean {
+        return name.isBlank() || name.trim().matches(Regex("^淋浴设备 · 尾号 \\S+$"))
     }
 }
 

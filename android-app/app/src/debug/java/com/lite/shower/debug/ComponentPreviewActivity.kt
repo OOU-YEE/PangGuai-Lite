@@ -362,8 +362,72 @@ class ComponentPreviewActivity : AppCompatActivity() {
         if (section == "inputs" || section == "all") buildInputsSection(root)
         if (section == "business" || section == "all") buildBusinessSection(root)
         if (section == "points" || section == "all") buildPointsSection(root)
+        if (section == "home_tile") buildHomeTileSection(root)
 
         scroll.postDelayed({ runSelfChecks() }, 450)
+        if (section == "home_tile") {
+            themeCardSyncListener?.let { ThemeManager.removeOnPaletteChangedListener(it) }
+            themeCardSyncListener = ThemeManager.PaletteChangeListener {
+                scroll.postDelayed({ runSelfChecks() }, 250)
+            }
+            themeCardSyncListener?.let { ThemeManager.addOnPaletteChangedListener(it) }
+        }
+    }
+
+    private val homeTileInstances = mutableListOf<com.lite.shower.ui.components.HomeTileView>()
+    private var homeTileClickedCount = 0
+
+    private fun buildHomeTileSection(root: LinearLayout) {
+        homeTileInstances.clear()
+        homeTileClickedCount = 0
+        root.addView(makeLabel("Comp/HomeTile 组件自检（积分 + 使用记录）", 15f, bold = true), lpTop(8))
+        root.addView(SampleScreens.themeSwitchRow(this), lpTop(10))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val t1 = com.lite.shower.ui.components.HomeTiles.create(this).setContent(
+            iconType = BasicIconType.STAR,
+            title = "我的积分",
+            numberText = "128",
+            subText = "≈0.32元",
+            bottom = null,
+            onTileClick = { homeTileClickedCount++ }
+        ).setBottomPill(StatusTone.SAGE, "今日已签到")
+        val t2 = com.lite.shower.ui.components.HomeTiles.create(this).setContent(
+            iconType = BasicIconType.CLOCK,
+            title = "使用记录",
+            numberText = "12-26",
+            subText = "近一年 3 笔",
+            bottom = null,
+            onTileClick = { homeTileClickedCount++ }
+        ).setBottomLink("查看明细 ›")
+        row.addView(t1, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(DesignTokens.HOME_TILE_GAP) })
+        row.addView(t2, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(row, lpTop(10))
+        homeTileInstances.add(t1)
+        homeTileInstances.add(t2)
+
+        addGroupTitle(root, "降级态示例（未登录 / 暂不可用 / 长文本 HUG）")
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val t3 = com.lite.shower.ui.components.HomeTiles.create(this).setContent(
+            iconType = BasicIconType.CLOCK,
+            title = "使用记录",
+            numberText = "—",
+            subText = "登录后查看",
+            bottom = null,
+            onTileClick = { homeTileClickedCount++ }
+        ).setBottomLink("查看明细 ›")
+        val t4 = com.lite.shower.ui.components.HomeTiles.create(this).setContent(
+            iconType = BasicIconType.STAR,
+            title = "我的积分",
+            numberText = "—",
+            subText = "积分服务即将上线",
+            bottom = null,
+            onTileClick = { homeTileClickedCount++ }
+        ).setBottomPill(StatusTone.NEUTRAL, "暂未开通")
+        row2.addView(t3, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(DesignTokens.HOME_TILE_GAP) })
+        row2.addView(t4, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(row2, lpTop(10))
+        homeTileInstances.add(t3)
+        homeTileInstances.add(t4)
     }
 
     private fun buildPointsSection(root: LinearLayout) {
@@ -1109,6 +1173,40 @@ class ComponentPreviewActivity : AppCompatActivity() {
             Log.i(logTagPoints, "POINTS_SELF_CHECK_ALL=PASS palette=${ThemeManager.current.id} ellipsized=0 :: ${pChecks.joinToString("; ")}")
         } else {
             Log.i(logTagPoints, "POINTS_SELF_CHECK_ALL=${if (allPoints) "PARTIAL_BASELINE_FAIL" else "FAIL"} palette=${ThemeManager.current.id} :: ${pChecks.joinToString("; ")}")
+        }
+
+        if (homeTileInstances.isNotEmpty()) {
+            val hChecks = mutableListOf<String>()
+            var hPass = true
+            fun hCheck(name: String, pass: Boolean, detail: String) {
+                if (!pass) hPass = false
+                hChecks.add("$name=${if (pass) "PASS" else "FAIL"}($detail)")
+            }
+            fun containsButton(v: View): Boolean {
+                if (v is android.widget.Button) return true
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) if (containsButton(v.getChildAt(i))) return true
+                }
+                return false
+            }
+            val p = ThemeManager.current
+            hCheck("hometile_min_h172_pad16", homeTileInstances.all { t ->
+                pxToDp(t.minimumHeight.toFloat()) >= 172 && pxToDp(t.paddingLeft.toFloat()) == 16 && pxToDp(t.paddingTop.toFloat()) == 16
+            }, "minHs=${homeTileInstances.map { pxToDp(it.minimumHeight.toFloat()) }},hs=${homeTileInstances.map { pxToDp(it.height.toFloat()) }}")
+            hCheck("hometile_r20_surface_no_border", homeTileInstances.all { it.appliedCornerRadiusPx == dp(DesignTokens.RADIUS_CARD) }, "r=${DesignTokens.RADIUS_CARD},expected=$p")
+            hCheck("hometile_no_inner_button_and_clickable", homeTileInstances.all { !containsButton(it) && it.isClickable && it.hasOnClickListeners() }, "count=${homeTileInstances.size}")
+            val beforeClick = homeTileClickedCount
+            homeTileInstances.forEach { it.performClick() }
+            hCheck("hometile_whole_card_click_callback", homeTileClickedCount == beforeClick + homeTileInstances.size, "callbacks=${homeTileClickedCount - beforeClick}")
+            val largeFont = resources.configuration.fontScale >= 1.5f
+            hCheck("hometile_hug_and_no_ellipsis", homeTileInstances.all { pxToDp(it.height.toFloat()) >= if (largeFont) 172 else 0 } &&
+                homeTileInstances.flatMap { allTextViews(it) }.none { ellipsized(it) },
+                "fontScale=${resources.configuration.fontScale},hs=${homeTileInstances.map { pxToDp(it.height.toFloat()) }}")
+            hCheck("hometile_subtext_visible", homeTileInstances.all { t ->
+                t.subTextView.text.isNotEmpty() && t.subTextView.lineCount >= 1 &&
+                    t.subTextView.height > 0 && t.subTextView.visibility == View.VISIBLE
+            }, "fontScale=${resources.configuration.fontScale},lines=${homeTileInstances.map { it.subTextView.lineCount }},hs=${homeTileInstances.map { it.subTextView.height }}")
+            Log.i("HomeTileCheck", "HOMETILE_SELF_CHECK_ALL=${if (hPass) "PASS" else "FAIL"} palette=${p.id} fontScale=${resources.configuration.fontScale} :: ${hChecks.joinToString("; ")}")
         }
     }
 

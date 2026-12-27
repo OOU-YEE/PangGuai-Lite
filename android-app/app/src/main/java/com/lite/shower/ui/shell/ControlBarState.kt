@@ -85,7 +85,9 @@ object ControlBarState {
             AppRoute.DEVICE_DETAIL,
             AppRoute.SN_INPUT_START,
             AppRoute.SN_INPUT_ADD,
-            AppRoute.POINTS_CENTER -> ControlBarUi(ShellBarMode.HIDDEN)
+            AppRoute.POINTS_CENTER,
+            AppRoute.ORDER_LIST,
+            AppRoute.ORDER_DETAIL -> ControlBarUi(ShellBarMode.HIDDEN)
         }
     }
 }

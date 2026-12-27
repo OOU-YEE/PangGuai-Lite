@@ -22,7 +22,7 @@ import com.lite.shower.ui.theme.dp
 enum class BasicIconType {
     BACK, SETTINGS, CLOSE, BRAND_MARK_FG,
     USER, DEVICE, PALETTE, GUIDE, INFO, SCAN, SHIELD, PIN, STOP,
-    LOCK, CHECK, DOC, CLOCK, EDIT, DROPLET, SUN, MOON
+    LOCK, CHECK, DOC, CLOCK, EDIT, DROPLET, SUN, MOON, STAR
 }
 
 object RowIcons {
@@ -73,6 +73,7 @@ class TintedVectorImageView(
             BasicIconType.DROPLET -> R.drawable.ic_1b_droplet
             BasicIconType.SUN -> R.drawable.ic_1b_sun
             BasicIconType.MOON -> R.drawable.ic_1b_moon
+            BasicIconType.STAR -> R.drawable.ic_1b_star
         }
         if (type == BasicIconType.BRAND_MARK_FG) {
             scaleType = ScaleType.CENTER

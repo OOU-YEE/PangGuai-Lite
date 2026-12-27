@@ -42,6 +42,8 @@ import com.lite.shower.ui.screens.HomeActions
 import com.lite.shower.ui.screens.HomeScreen
 import com.lite.shower.ui.screens.LocationDeniedScreen
 import com.lite.shower.ui.screens.LocationTimeoutScreen
+import com.lite.shower.ui.screens.OrderDetailScreen
+import com.lite.shower.ui.screens.OrderListScreen
 import com.lite.shower.ui.screens.PlaceholderScreen
 import com.lite.shower.ui.screens.PrecheckBlockedScreen
 import com.lite.shower.ui.screens.PrecheckPassScreen
@@ -87,6 +89,8 @@ class MainActivity : AppCompatActivity() {
         private const val TAG_FLOW_LOADING = "page_08_flow"
         private const val TAG_FLOW_PASS = "page_flow_pass"
         private const val TAG_POINTS = "page_35_placeholder"
+        private const val TAG_ORDERS = "page_36_orders"
+        private const val TAG_ORDER_DETAIL = "page_37_order"
 
         internal fun resetColdStartRecoveryForDebug() {
             recoveredControllerRef = null
@@ -509,8 +513,11 @@ class MainActivity : AppCompatActivity() {
                 onOpenPoints = { openPointsPlaceholder() },
                 onOpenLogin = { openAccount() },
                 onOpenDevices = { openDevices() },
-                onAddDeviceScan = { launchScan(ScanMode.ADD) }
-            )
+                onAddDeviceScan = { launchScan(ScanMode.ADD) },
+                onOpenOrders = { openOrderList() }
+            ),
+            tokenProvider = { tokenStore.loadToken() },
+            scope = lifecycleScope
         )
         AppRoute.CHECKING -> CheckingScreen(this)
         AppRoute.PRECHECK_PASS,
@@ -1017,6 +1024,7 @@ class MainActivity : AppCompatActivity() {
         scope = lifecycleScope,
         onTokenChanged = {
             hasToken = tokenStore.loadToken().isNotBlank()
+            (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
             router.topScreen?.let { top ->
                 top.render(controller.state.value)
             }
@@ -1135,6 +1143,40 @@ class MainActivity : AppCompatActivity() {
             PlaceholderScreen(this, "积分中心", "积分与签到接口尚未接入，将在后续版本提供。当前页面仅展示占位信息，不调用任何积分接口。") {
                 router.pop()
             }
+        )
+    }
+
+    private fun openOrderList() {
+        if (router.topTag == TAG_ORDERS) return
+        pushSecondary(
+            AppRoute.ORDER_LIST,
+            TAG_ORDERS,
+            OrderListScreen(
+                context = this,
+                tokenProvider = { tokenStore.loadToken() },
+                scope = lifecycleScope,
+                onBack = { router.pop() },
+                onOpenLogin = { openAccount() },
+                onOpenOrder = { item -> openOrderDetail(item.id, item.orderNo) }
+            )
+        )
+    }
+
+    private fun openOrderDetail(orderId: String, orderNo: String) {
+        if (orderId.isBlank()) return
+        val tag = "${TAG_ORDER_DETAIL}_$orderId"
+        if (router.topTag == tag) return
+        pushSecondary(
+            AppRoute.ORDER_DETAIL,
+            tag,
+            OrderDetailScreen(
+                context = this,
+                orderId = orderId,
+                orderNo = orderNo,
+                tokenProvider = { tokenStore.loadToken() },
+                scope = lifecycleScope,
+                onBack = { router.pop() }
+            )
         )
     }
 

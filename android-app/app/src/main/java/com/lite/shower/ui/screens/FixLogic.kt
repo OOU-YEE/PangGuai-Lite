@@ -20,7 +20,9 @@ object FixLogic {
         "page_32",
         "page_33",
         "page_34",
-        "page_35"
+        "page_35",
+        "page_36",
+        "page_37"
     )
 
     fun isFlowFrameTag(tag: String?): Boolean {

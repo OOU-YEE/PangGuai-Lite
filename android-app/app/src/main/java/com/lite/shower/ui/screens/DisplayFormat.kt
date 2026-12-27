@@ -24,6 +24,14 @@ object DisplayFormat {
         return if (cleaned.length <= 5) cleaned else "…" + cleaned.takeLast(5)
     }
 
+    /** P2 订单详情 Pixso 样式：**********12345（仅尾 5 位明文；长度 <=5 全掩码）。 */
+    fun maskSnStars(sn: String): String {
+        val cleaned = sn.trim()
+        if (cleaned.isEmpty()) return ""
+        return if (cleaned.length <= 5) "*".repeat(cleaned.length)
+        else "*".repeat(cleaned.length - 5) + cleaned.takeLast(5)
+    }
+
     fun outletText(sku: SkuInfo?): String {
         if (sku == null) return "默认出水口"
         return sku.feature.ifBlank { sku.name }.ifBlank { "默认出水口" }

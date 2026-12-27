@@ -138,4 +138,68 @@ class DeviceStoreTest {
         assertFalse(kv.map.containsKey("activeSessionGoodsId"))
         assertNull(store.loadSessionClue())
     }
+
+    @Test
+    fun r1DeviceNamePriorityCoversAllFiveBranches() {
+        // 分支 1：用户主动 renameDevice 重命名后，服务端名不覆盖用户名
+        val kv1 = FakeKeyValueStore()
+        val s1 = DeviceStore(kv1)
+        s1.saveDevice(SavedDevice("869108060000001", "", "SKU_1"))
+        assertTrue(s1.renameDevice("869108060000001", "我家浴室"))
+        assertTrue(s1.getDevice("869108060000001")!!.customName)
+        val afterRename = s1.upsertFromPrecheck(
+            makePrecheck(sn = "869108060000001").copy(deviceName = "宿舍淋浴 1316"),
+            summary = "预检通过", nowMs = 2000L
+        )
+        assertEquals("我家浴室", afterRename.name)
+        assertEquals("我家浴室", DeviceStore(kv1).getDevice("869108060000001")!!.name)
+
+        // 分支 2：未自定义 + 服务端 deviceName 非空 -> 服务端名覆盖并持久化（重启仍保留）
+        val kv2 = FakeKeyValueStore()
+        val s2 = DeviceStore(kv2)
+        s2.saveDevice(SavedDevice("869108060000001", "淋浴设备 · 尾号 00001", "SKU_1"))
+        val afterServer = s2.upsertFromPrecheck(
+            makePrecheck(sn = "869108060000001").copy(deviceName = "宿舍淋浴 1316"),
+            summary = "预检通过", nowMs = 2000L
+        )
+        assertEquals("宿舍淋浴 1316", afterServer.name)
+        assertFalse(DeviceStore(kv2).getDevice("869108060000001")!!.customName)
+
+        // 分支 3：未自定义 + 服务端 deviceName 为空 -> 尾号兜底
+        val s3 = DeviceStore(FakeKeyValueStore())
+        val afterFallback = s3.upsertFromPrecheck(
+            makePrecheck(sn = "869108060000001").copy(deviceName = ""),
+            summary = "预检通过", nowMs = 2000L
+        )
+        assertEquals("淋浴设备 · 尾号 00001", afterFallback.name)
+        assertFalse(afterFallback.customName)
+
+        // 分支 4：旧存量无 customName 键且 name 为尾号兜底格式 -> 视为未自定义，可被服务端名覆盖
+        val kv4 = FakeKeyValueStore()
+        kv4.putString(
+            "devices_json",
+            """[{"sn":"869108060000001","name":"淋浴设备 · 尾号 00001","skuId":"SKU_1"}]"""
+        )
+        val s4 = DeviceStore(kv4)
+        assertFalse(s4.getDevice("869108060000001")!!.customName)
+        val migrated = s4.upsertFromPrecheck(
+            makePrecheck(sn = "869108060000001").copy(deviceName = "宿舍淋浴 1316"),
+            summary = "预检通过", nowMs = 2000L
+        )
+        assertEquals("宿舍淋浴 1316", migrated.name)
+
+        // 分支 5：旧存量无 customName 键且 name 为非尾号格式 -> 保守保留（视同自定义）
+        val kv5 = FakeKeyValueStore()
+        kv5.putString(
+            "devices_json",
+            """[{"sn":"869108060000001","name":"三楼老设备","skuId":"SKU_1"}]"""
+        )
+        val s5 = DeviceStore(kv5)
+        assertTrue(s5.getDevice("869108060000001")!!.customName)
+        val kept = s5.upsertFromPrecheck(
+            makePrecheck(sn = "869108060000001").copy(deviceName = "宿舍淋浴 1316"),
+            summary = "预检通过", nowMs = 2000L
+        )
+        assertEquals("三楼老设备", kept.name)
+    }
 }

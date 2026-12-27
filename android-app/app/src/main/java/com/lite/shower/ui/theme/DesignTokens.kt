@@ -30,6 +30,7 @@ object DesignTokens {
     const val SPACING_PAGE_X: Int = 16
     const val WIDTH_PAGE_CONTENT: Int = WIDTH_PAGE_BASE - 2 * SPACING_PAGE_X // 358
     const val PADDING_CARD: Int = 20
+    const val PADDING_TILE: Int = 16
     const val SPACING_CARD_INNER: Int = 8
     const val HEIGHT_SECTION_HEADER: Int = 22
     const val PADDING_SECTION_HEADER_X: Int = 4
@@ -297,6 +298,41 @@ object DesignTokens {
     const val POINTS_DEDUCT_PADDING_V: Int = 12
     const val POINTS_DEDUCT_LINE_GAP: Int = 2
     const val POINTS_DEDUCT_SWITCH_GAP: Int = 10
+
+    // ---- Phase 5 P2：HomeTile（母版 Comp/HomeTile，172×172 HUG，padding/tile=16）----
+    const val HOME_TILE_WIDTH: Int = 172
+    const val HOME_TILE_GAP: Int = 14
+    const val HOME_TILE_MIN_HEIGHT: Int = 172
+    const val HOME_TILE_ICON_SIZE: Int = 28
+    const val HOME_TILE_ICON_TEXT_GAP: Int = 10
+    const val HOME_TILE_TITLE_TO_NUMBER_GAP: Int = 12
+    const val HOME_TILE_NUMBER_TO_SUB_GAP: Int = 4
+    const val HOME_TILE_SUB_TO_BOTTOM_GAP: Int = 14
+    const val HOME_TILE_TEXT_SIZE_TITLE: Float = 12f
+    const val HOME_TILE_LINE_HEIGHT_TITLE: Float = 18f
+    const val HOME_TILE_NUMBER_TEXT_SIZE: Float = 28f
+    const val HOME_TILE_NUMBER_LINE_HEIGHT: Float = 34f
+    const val HOME_TILE_SUB_TEXT_SIZE: Float = 13f
+    const val HOME_TILE_SUB_LINE_HEIGHT: Float = 20f
+    const val HOME_TILE_LINK_TEXT_SIZE: Float = 12f
+    const val HOME_TILE_LINK_LINE_HEIGHT: Float = 18f
+    const val HOME_TILE_BOTTOM_MIN_HEIGHT: Int = 24
+
+    // ---- Phase 5 P2：OrderListRow（母版 Comp/OrderListRow，318×64 HUG，左 32 圆底，文字 x=44，分割线 x=44）----
+    const val ORDER_ROW_MIN_HEIGHT: Int = 64
+    const val ORDER_ROW_PADDING_X: Int = 20
+    const val ORDER_ROW_ICON_CIRCLE_SIZE: Int = 32
+    const val ORDER_ROW_TEXT_START_IN_CONTENT: Int = 44
+    const val ORDER_ROW_ICON_TEXT_GAP: Int = ORDER_ROW_TEXT_START_IN_CONTENT - ORDER_ROW_ICON_CIRCLE_SIZE
+    const val ORDER_ROW_TEXT_END_MARGIN: Int = 12
+    const val ORDER_ROW_RIGHT_MAX_WIDTH: Int = 96
+    const val ORDER_ROW_TITLE_TEXT_SIZE: Float = 14f
+    const val ORDER_ROW_TITLE_LINE_HEIGHT: Float = 20f
+    const val ORDER_ROW_TIME_TEXT_SIZE: Float = 12f
+    const val ORDER_ROW_TIME_LINE_HEIGHT: Float = 18f
+    const val ORDER_ROW_TIME_GAP: Int = 2
+    const val ORDER_ROW_DIVIDER_INDENT: Int = ORDER_ROW_PADDING_X + ORDER_ROW_TEXT_START_IN_CONTENT
+    const val ORDER_AMOUNT_ROW_MIN_HEIGHT: Int = 28
 
     // ---- Phase 3 修复：扫码页（05 / 05A / 06）暗色取景与页内态 ----
     const val SCAN_VIEWFINDER_SIZE: Int = 240

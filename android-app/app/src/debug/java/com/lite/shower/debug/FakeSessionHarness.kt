@@ -10,11 +10,18 @@ import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
 import com.lite.shower.MainActivity
 import com.lite.shower.data.DeviceStore
+import com.lite.shower.data.OrdersDataSource
+import com.lite.shower.data.OrdersFetchResult
 import com.lite.shower.data.PrecheckResult
 import com.lite.shower.data.SavedDevice
 import com.lite.shower.data.SessionClue
 import com.lite.shower.data.SkuInfo
 import com.lite.shower.data.TokenStore
+import com.lite.shower.ui.screens.OrderDetailSummary
+import com.lite.shower.ui.screens.OrderItemSummary
+import com.lite.shower.ui.screens.OrderPageResult
+import com.lite.shower.ui.screens.OrderPromotionSummary
+import com.lite.shower.ui.screens.OrderTradeItemSummary
 import com.lite.shower.session.LocationGateway
 import com.lite.shower.session.LocationTracker
 import com.lite.shower.session.RawLocation
@@ -54,6 +61,7 @@ object FakeSessionRuntime {
     @Volatile var fakeLoginDelayMs: Long = 900L
     @Volatile var flipSkuUnavailabilityOnNextCall: Boolean = false
     @Volatile var skuFlipMode: Boolean = false
+    @Volatile var orderScenario: String = "normal"
     val fakeLoginCalls = AtomicInteger(0)
     val bgDriveJobs = java.util.concurrent.CopyOnWriteArrayList<kotlinx.coroutines.Job>()
     val skuPrecheckCallCounter = AtomicInteger(0)
@@ -92,6 +100,149 @@ object FakeSessionRuntime {
 
 object FakeSessionTracker {
     @Volatile var lastMainActivity: android.app.Activity? = null
+}
+
+/** Debug-only 订单 fake 数据源：覆盖列表正常/分页/空/失败、详情积分抵扣/退款/缺字段/佣金单，零真实写请求。 */
+class FakeOrdersDataSource(private val scenario: String) : OrdersDataSource {
+    override suspend fun orderList(
+        page: Int,
+        pageSize: Int,
+        orderStatus: String,
+        displayTag: String
+    ): OrdersFetchResult<OrderPageResult> {
+        if (scenario == "slow_home") {
+            kotlinx.coroutines.delay(5000L)
+            val slowItems = (0 until 7).map { idx ->
+                OrderItemSummary(
+                    id = "old_acct_$idx",
+                    createTime = "2026-11-11 08:08:00",
+                    orderStatus = 3,
+                    machineName = "旧账号淋浴",
+                    tradeItems = listOf(OrderTradeItemSummary(realPrice = "8.88", goodsCategory = "08"))
+                )
+            }
+            return OrdersFetchResult(true, OrderPageResult(slowItems, 7, rawCount = 7))
+        }
+        if (scenario == "cross_page" || scenario == "cross_page_slow") {
+            if (scenario == "cross_page_slow" && page == 2) kotlinx.coroutines.delay(8000L) else kotlinx.coroutines.delay(220L)
+            val crossMain = OrderItemSummary(
+                id = "cross_main", orderNo = "20261226090000000000099", createTime = "2026-12-26 09:00:00",
+                orderStatus = 3, machineName = "跨页主单", waterChannels = listOf("1号出水口"),
+                combineNo = "CB_CROSS",
+                tradeItems = listOf(OrderTradeItemSummary(realPrice = "4.39", goodsCategory = "08"))
+            )
+            if (page == 1) {
+                val fillers = (0 until 39).map { sampleItem(it + 100).copy(id = "p1_$it", combineNo = "") }
+                return OrdersFetchResult(true, OrderPageResult(listOf(crossMain) + fillers, 41, rawCount = 40))
+            }
+            val crossExtra = OrderItemSummary(
+                id = "cross_extra", orderNo = "20261226090000000000100", createTime = "2026-12-26 09:00:00",
+                orderStatus = 3, orderType = 7, combineNo = "CB_CROSS",
+                tradeItems = listOf(OrderTradeItemSummary(realPrice = "0.02", goodsCategory = "5001"))
+            )
+            val tail = sampleItem(999).copy(id = "p2_tail")
+            return OrdersFetchResult(true, OrderPageResult(listOf(crossExtra, crossMain, sampleItem(100).copy(id = "p1_0"), tail), 41, rawCount = 4))
+        }
+        kotlinx.coroutines.delay(220L)
+        if (scenario == "fail") return OrdersFetchResult(false, errorMessage = "服务端订单服务暂不可用（模拟 msg 原文）")
+        if (scenario == "empty") return OrdersFetchResult(true, OrderPageResult(emptyList(), 0))
+        if (scenario == "unpaid") {
+            val unpaid = listOf(
+                OrderItemSummary(id = "u1", orderNo = "20261226100000000000001", createTime = "2026-12-26 10:00:00", orderStatus = 0, orderType = 1, machineName = "淋浴设备", waterChannels = listOf("1号出水口"), tradeItems = listOf(OrderTradeItemSummary(realPrice = "0.09"))),
+                OrderItemSummary(id = "u2", orderNo = "20261226090000000000002", createTime = "2026-12-26 09:00:00", orderStatus = 0, orderType = 3, machineName = "淋浴设备", waterChannels = listOf("1号出水口"), tradeItems = listOf(OrderTradeItemSummary(realPrice = "0.12"))),
+                OrderItemSummary(id = "u3", orderNo = "20261225080000000000003", createTime = "2026-12-25 08:00:00", orderStatus = 1, orderType = 1, machineName = "淋浴设备", waterChannels = listOf("1号出水口"), tradeItems = listOf(OrderTradeItemSummary(realPrice = "0.06")))
+            )
+            return OrdersFetchResult(true, OrderPageResult(unpaid, 3))
+        }
+        val baseItems = sampleOrders()
+        val total = if (scenario == "paged") 52 else baseItems.size
+        val pageItems = if (scenario == "paged") {
+            if (page == 1) (0 until 40).map { idx -> sampleItem(idx) }
+            else (40 until total).map { idx -> sampleItem(idx) }
+        } else {
+            baseItems
+        }
+        return OrdersFetchResult(true, OrderPageResult(pageItems, total))
+    }
+
+    override suspend fun orderDetail(orderId: String, orderNo: String): OrdersFetchResult<OrderDetailSummary> {
+        kotlinx.coroutines.delay(220L)
+        if (scenario == "fail") return OrdersFetchResult(false, errorMessage = "订单详情加载失败：模拟服务端 msg 原文")
+        val base = OrderDetailSummary(
+            orderNo = "20261226210500123456789",
+            orderStatus = 3,
+            orderType = 1,
+            createTime = "2026-12-26 21:05:03",
+            beginTime = "2026-12-26 21:05:10",
+            finishTime = "2026-12-26 21:18:40",
+            completeTime = "2026-12-26 21:18:45",
+            actualWaterUseTime = "13分钟",
+            machineName = "淋浴设备",
+            waterChannels = listOf("1号出水口"),
+            imei = "86910806151512345",
+            markPrice = "0.09",
+            payPrice = "0.09",
+            paymentDiscountPrice = "0.01",
+            payTypeName = "支付宝免密支付",
+            payTime = "2026-12-26 21:18:50",
+            skuOriginPrices = listOf("0.00"),
+            skuIds = listOf("SKU_00001"),
+            promotions = listOf(OrderPromotionSummary(promotionType = 8, discountAmount = "0.02"))
+        )
+        val detail = when (scenario) {
+            "refund" -> base.copy(
+                orderStatus = 5,
+                refundTime = "2026-12-26 21:40:00",
+                promotions = emptyList(),
+                paymentDiscountPrice = "0.00"
+            )
+            "missing_fields" -> base.copy(
+                machineName = "",
+                waterChannels = emptyList(),
+                machineFunctionName = "",
+                skuIds = emptyList(),
+                imei = "",
+                beginTime = "",
+                finishTime = "",
+                completeTime = "",
+                actualWaterUseTime = "",
+                waterUseValueDesc = "",
+                payTypeName = "",
+                payTime = "",
+                promotions = emptyList(),
+                paymentDiscountPrice = "0.00"
+            )
+            "commission" -> base.copy(commissionTrade = true, payPrice = "0.12")
+            else -> if (orderId == "fake_3") base.copy(orderStatus = 5, refundTime = "2026-12-26 21:40:00") else base
+        }
+        return OrdersFetchResult(true, detail)
+    }
+
+    private fun sampleOrders(): List<OrderItemSummary> = listOf(
+        sampleItem(0, "0.06", 3),
+        sampleItem(1, "0.18", 3).copy(machineName = "宿舍淋浴 01", createTime = "2026-12-24 20:18:00"),
+        sampleItem(2, "0.12", 5).copy(machineName = "宿舍淋浴 02", waterChannels = listOf("2号出水口"), createTime = "2026-12-20 19:42:00"),
+        sampleItem(3, "0.09", 3).copy(machineName = "宿舍淋浴 01", createTime = "2026-12-18 21:30:00"),
+        sampleItem(4, "0.24", 3).copy(machineName = "宿舍淋浴 02", createTime = "2026-12-15 20:06:00")
+    )
+
+    private fun sampleItem(idx: Int, price: String = "0.06", status: Int = 3): OrderItemSummary {
+        val day = (26 - (idx % 25)).coerceAtLeast(1).toString().padStart(2, '0')
+        return OrderItemSummary(
+            id = "fake_${idx + 1}",
+            orderNo = "202612${day}2105001234567${(10 + idx % 89)}",
+            createTime = "2026-12-${day} 21:05:00",
+            orderStatus = status,
+            orderType = 1,
+            machineName = if (idx % 2 == 0) "淋浴设备" else "宿舍淋浴 0${idx % 3 + 1}",
+            waterChannels = listOf(if (idx % 2 == 0) "1号出水口" else "2号出水口"),
+            tradeItems = listOf(OrderTradeItemSummary(realPrice = price))
+        )
+    }
+}
+
+private fun wireFakeOrdersScenario(scenario: String) {
+    OrdersDataSource.setDebugOverrideForTest(if (scenario == "real") null else FakeOrdersDataSource(scenario))
 }
 
 class FakeNetworkGateway : ShowerNetworkGateway {
@@ -260,6 +411,9 @@ class FakeSessionLauncherActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         FakeSessionRuntime.reset()
         val scenario = intent.getStringExtra("scenario") ?: "normal"
+        wireFakeOrdersScenario(intent.getStringExtra("orderScenario") ?: scenario.takeIf {
+            it in setOf("empty", "fail", "paged", "unpaid", "refund", "missing_fields", "commission")
+        } ?: "normal")
         val palette = intent.getStringExtra("palette")
         val syncMode = intent.getStringExtra("syncMode")
         val syncDelay = intent.getStringExtra("syncDelayMs")?.toLongOrNull()
@@ -295,11 +449,12 @@ class FakeSessionLauncherActivity : AppCompatActivity() {
         }
 
         val tokenStore = TokenStore(this)
-        if (scenario == "recovery_notoken") {
+        if (scenario == "recovery_notoken" || intent.getBooleanExtra("noToken", false)) {
             tokenStore.clear()
         } else {
             tokenStore.saveToken(FakeSessionRuntime.DEMO_TOKEN)
         }
+        FakeSessionRuntime.orderScenario = intent.getStringExtra("orderScenario").orEmpty().ifBlank { "normal" }
         com.lite.shower.ui.screens.AccountScreen.setDebugSmsLoginExecutorForTest(null)
 
         if (scenario == "recovery" || scenario == "recovery_notoken") {
@@ -397,6 +552,72 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
             }
             ACTION_DEBUG_D1 -> {
                 when (val d1Action = intent.getStringExtra("action")) {
+                    "set_order_scenario" -> {
+                        val os = intent.getStringExtra("orderScenario") ?: "normal"
+                        FakeSessionRuntime.orderScenario = os
+                        wireFakeOrdersScenario(os)
+                        if (intent.getBooleanExtra("noToken", false)) TokenStore(context).clear()
+                        else if (intent.getBooleanExtra("restoreToken", false)) TokenStore(context).saveToken(FakeSessionRuntime.DEMO_TOKEN)
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        act?.runOnUiThread {
+                            val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
+                            val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                            router.topScreen?.let { top ->
+                                if (top is com.lite.shower.ui.screens.OrderListScreen) top.loadFirstPage()
+                                else top.onShown()
+                            }
+                        }
+                        Log.i(FakeSessionRuntime.TAG, "ORDER_SCENARIO_SET scenario=$os")
+                    }
+                    "drive_flow_under_top" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        if (act != null) {
+                            act.runOnUiThread {
+                                val clazz = act.javaClass
+                                val mfField = clazz.getDeclaredField("manualFlowActive").apply { isAccessible = true }
+                                mfField.setBoolean(act, true)
+                                val controller = SessionRuntime.controller(act)
+                                controller.startPrecheck(FakeSessionRuntime.DEMO_SN)
+                                Log.i(FakeSessionRuntime.TAG, "FLOW_UNDER_TOP_STARTED stage=${controller.state.value.stage}")
+                            }
+                        }
+                    }
+                    "inspect_home_geometry" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        if (act != null) {
+                            act.runOnUiThread {
+                                val root = act.window.decorView
+                                var tileRow: android.view.View? = null
+                                var lastUsed: android.view.View? = null
+                                fun walk(v: android.view.View) {
+                                    if (v.tag == "home_tile_row") tileRow = v
+                                    if (v.tag == "home_last_used_line") lastUsed = v
+                                    if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+                                }
+                                walk(root)
+                                val dockHostField = com.lite.shower.MainActivity::class.java.getDeclaredField("controlBarHost").apply { isAccessible = true }
+                                val dockHost = dockHostField.get(act)
+                                val dockLayer = dockHost.javaClass.getMethod("getDockLayer").invoke(dockHost) as android.view.View
+                                val density = act.resources.displayMetrics.density
+                                fun rectStr(v: android.view.View?): String {
+                                    if (v == null) return "null"
+                                    val loc = IntArray(2)
+                                    v.getLocationInWindow(loc)
+                                    return "leftDp=${loc[0] / density} topDp=${loc[1] / density} rightDp=${(loc[0] + v.width) / density} bottomDp=${(loc[1] + v.height) / density} vis=${v.visibility}"
+                                }
+                                val t = tileRow
+                                val overlap = if (t != null && dockLayer.visibility == android.view.View.VISIBLE) {
+                                    val tl = IntArray(2).also { t.getLocationInWindow(it) }
+                                    val dl = IntArray(2).also { dockLayer.getLocationInWindow(it) }
+                                    tl[1] + t.height > dl[1]
+                                } else false
+                                Log.i(
+                                    FakeSessionRuntime.TAG,
+                                    "HOME_GEO density=$density tile=[${rectStr(tileRow)}] lastUsed=[${rectStr(lastUsed)}] dock=[${rectStr(dockLayer)}] overlap=$overlap fontScale=${act.resources.configuration.fontScale}"
+                                )
+                            }
+                        }
+                    }
                     "query_stats" -> {
                         Log.i(
                             FakeSessionRuntime.TAG,
@@ -606,6 +827,57 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                                         "topClass=${router.topScreen?.javaClass?.simpleName} manual=$mf add=$af stage=${st.stage} " +
                                         "d2=${st.d2Visible} dockVis=${dockLayer.visibility} dockChildVis=${(dockLayer as? android.view.ViewGroup)?.getChildAt(0)?.visibility}"
                                 )
+                            }
+                        }
+                    }
+                    "inspect_anim_frames" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        if (act != null) {
+                            act.runOnUiThread {
+                                val clazz = com.lite.shower.MainActivity::class.java
+                                val routerField = clazz.getDeclaredField("router").apply { isAccessible = true }
+                                val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                                val containerField = clazz.getDeclaredField("screenContainer").apply { isAccessible = true }
+                                val container = containerField.get(act) as android.view.ViewGroup
+                                fun snapshot(label: String) {
+                                    val moving = (0 until container.childCount).mapNotNull { i ->
+                                        val v = container.getChildAt(i)
+                                        if (v.translationX != 0f) "child$i(tx=${"%.1f".format(v.translationX)}px,w=${v.width})" else null
+                                    }
+                                    Log.i(
+                                        FakeSessionRuntime.TAG,
+                                        "ANIM_FRAME label=$label childCount=${container.childCount} depth=${router.depth} topTag=${router.topTag} moving=${moving.size} ${moving.joinToString(",")}"
+                                    )
+                                }
+                                snapshot("t0")
+                                // 在点击返回后由外部触发本 action：记录当下正在滑出的视图与后续帧
+                                listOf(50L, 110L, 200L, 350L).forEach { delayMs ->
+                                    container.postDelayed({ snapshot("t+$delayMs") }, delayMs)
+                                }
+                            }
+                        }
+                    }
+                    "router_finish_to" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        val target = intent.getStringExtra("tag") ?: "__base__"
+                        if (act != null) {
+                            act.runOnUiThread {
+                                val clazz = com.lite.shower.MainActivity::class.java
+                                val routerField = clazz.getDeclaredField("router").apply { isAccessible = true }
+                                val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                                val ok = router.finishFlowToTag(target)
+                                Log.i(FakeSessionRuntime.TAG, "ROUTER_FINISH_TO target=$target ok=$ok depth=${router.depth} tags=${router.tags}")
+                            }
+                        }
+                    }
+                    "open_guide_from_session" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        if (act != null) {
+                            act.runOnUiThread {
+                                val m = com.lite.shower.MainActivity::class.java.getDeclaredMethod("openGuideFromSession")
+                                m.isAccessible = true
+                                m.invoke(act)
+                                Log.i(FakeSessionRuntime.TAG, "OPEN_GUIDE_FROM_SESSION invoked")
                             }
                         }
                     }

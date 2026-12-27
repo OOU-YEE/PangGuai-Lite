@@ -49,7 +49,8 @@ data class PrecheckResult(
     val supportAppUserFinish: Boolean?,
     val skus: List<SkuInfo>,
     val warnings: List<String>,
-    val blockers: List<String>
+    val blockers: List<String>,
+    val deviceName: String = ""
 ) {
     val canAttemptUnlock: Boolean get() = blockers.isEmpty() && skuId.isNotEmpty()
 }
@@ -86,7 +87,9 @@ class QiekjClient {
             "/orderRisk/isNeedRealName",
             "/orderRisk/isCheckLocation",
             "/machine/msg/sync",
-            "/goods/shower/sync"
+            "/goods/shower/sync",
+            "/order/list",
+            "/order/detail"
         )
         private val BLACKLIST = listOf(
             "ble/shower/unlock", "water/unlock", "trade/create",
@@ -368,7 +371,8 @@ class QiekjClient {
             isBluetooth = bt, payment = pay, deviceErrorCode = errCode,
             needRealName = needRealName, locNeedCheck = locNeedCheck,
             supportAppUserFinish = supportFinish, skus = skus,
-            warnings = warnings, blockers = blockers
+            warnings = warnings, blockers = blockers,
+            deviceName = det.optString("name", "").let { if (it == "null") "" else it.trim() }
         )
     }
 
@@ -419,5 +423,32 @@ class QiekjClient {
         val r = callApi(REMOTE_END_PATH, params, kind = REMOTE_END_PATH)
         val ok = r.isCodeOk
         return Pair(ok, if (ok) "远程结束请求已受理（请确认现场已停止出水）" else "远程结束未成功：code=${r.code} msg=${r.msg} ${r.transportError ?: ""}，若仍在出水请长按设备结束键")
+    }
+
+    suspend fun orderList(
+        page: Int = 1,
+        pageSize: Int = 40,
+        orderStatus: String = "",
+        displayTag: String = "004"
+    ): ApiResult {
+        val params = mutableMapOf(
+            "page" to page.toString(),
+            "pageSize" to pageSize.toString(),
+            "orderStatus" to orderStatus
+        )
+        if (displayTag.isNotBlank() && displayTag != "0") {
+            params["displayTag"] = displayTag
+        }
+        return callApi("/order/list", params)
+    }
+
+    suspend fun orderDetail(orderId: String, orderNo: String = ""): ApiResult {
+        val params = mutableMapOf<String, String>()
+        if (orderId.isNotBlank()) {
+            params["orderId"] = orderId
+        } else if (orderNo.isNotBlank()) {
+            params["orderNo"] = orderNo
+        }
+        return callApi("/order/detail", params)
     }
 }
