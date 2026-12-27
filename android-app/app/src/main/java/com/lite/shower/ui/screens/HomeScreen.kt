@@ -9,7 +9,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.OrdersDataSource
+import com.lite.shower.data.PointsRepository
 import com.lite.shower.data.QiekjOrdersDataSource
+import com.lite.shower.data.QiekjPointsDataSource
 import com.lite.shower.data.SavedDevice
 import com.lite.shower.session.SessionState
 import com.lite.shower.ui.components.BasicIconType
@@ -48,7 +50,8 @@ class HomeScreen(
     private val tokenProvider: () -> String = { "" },
     private val scope: CoroutineScope? = null,
     private val ordersSource: OrdersDataSource? = null,
-    private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val pointsRepository: PointsRepository? = null
 ) : Screen {
     override val rootView: FrameLayout = FrameLayout(context).apply {
         tag = "home_screen"
@@ -71,18 +74,32 @@ class HomeScreen(
     private var pointsNumber: String = "—"
     private var pointsSub: String = "积分服务即将上线"
     private var pointsBottom: String = "暂未开通"
+    private var lastPointsToken: String? = null
+    private var pointsFetchAtMs: Long = 0L
+    private var pointsListenerAttached: Boolean = false
+    private val effectivePointsRepo: PointsRepository by lazy {
+        pointsRepository ?: PointsRepository.getInstance(context, tokenProvider)
+    }
+    private val pointsListener: (PointsSnapshot) -> Unit = { snap ->
+        if (!disposed && hasToken()) applyHomePointsModel(homePointsTileModel(snap.copy(loggedIn = true)))
+    }
 
     override fun onShown() {
         disposed = false
+        attachPointsListener()
         refreshOrders(force = true)
+        refreshHomePoints(force = true)
     }
 
     override fun onDispose() {
         disposed = true
+        effectivePointsRepo.removeListener(pointsListener)
+        pointsListenerAttached = false
     }
 
     override fun render(state: SessionState) {
         disposed = false
+        attachPointsListener()
         val device = deviceStore.defaultDevice()
         val key = listOf(
             device?.sn.orEmpty(),
@@ -102,6 +119,15 @@ class HomeScreen(
         }
         applyHomeOrdersToViews()
         refreshOrders(force = keyChanged)
+        applyHomePointsModel(homePointsTileModel(effectivePointsRepo.snapshot.copy(loggedIn = hasToken())))
+        refreshHomePoints(force = keyChanged)
+    }
+
+    private fun attachPointsListener() {
+        if (!pointsListenerAttached) {
+            pointsListenerAttached = true
+            effectivePointsRepo.addListener(pointsListener)
+        }
     }
 
     /** P1 预留积分 tile 数据刷新入口（不改首页结构）。 */
@@ -113,15 +139,52 @@ class HomeScreen(
         pointsNumber = numberText.toString()
         pointsSub = subText.toString()
         pointsBottom = bottomText.toString()
-        pointsTileView?.setContent(
+        applyHomePointsModel(HomePointsTileModel(pointsNumber, pointsSub, PointsTileBottomKind.PILL_NEUTRAL, pointsBottom))
+    }
+
+    private fun applyHomePointsModel(model: HomePointsTileModel) {
+        pointsNumber = model.numberText
+        pointsSub = model.subText
+        pointsBottom = model.bottomText
+        val tile = pointsTileView ?: return
+        tile.setContent(
             iconType = BasicIconType.STAR,
             title = "我的积分",
             numberText = pointsNumber,
             subText = pointsSub,
             bottom = null,
             onTileClick = actions.onOpenPoints
-        )?.setBottomPill(StatusTone.NEUTRAL, pointsBottom)
-        pointsTileView?.tag = "home_points_tile"
+        )
+        when (model.bottomKind) {
+            PointsTileBottomKind.PILL_SAGE -> tile.setBottomPill(StatusTone.SAGE, model.bottomText)
+            PointsTileBottomKind.PILL_WARNING -> tile.setBottomPill(StatusTone.WARNING, model.bottomText)
+            PointsTileBottomKind.PILL_NEUTRAL -> tile.setBottomPill(StatusTone.NEUTRAL, model.bottomText)
+            PointsTileBottomKind.LINK -> tile.setBottomLink(model.bottomText)
+        }
+        tile.tag = "home_points_tile"
+    }
+
+    private fun refreshHomePoints(force: Boolean = false) {
+        val activeScope = effectiveScope ?: return
+        val token = tokenProvider().trim()
+        if (token.isEmpty()) {
+            lastPointsToken = null
+            effectivePointsRepo.invalidateForLogout()
+            applyHomePointsModel(homePointsTileModel(PointsSnapshot(loggedIn = false)))
+            return
+        }
+        val now = nowMsProvider()
+        if (!force && token == lastPointsToken && now - pointsFetchAtMs < 1500L) return
+        lastPointsToken = token
+        pointsFetchAtMs = now
+        activeScope.launch {
+            try {
+                val snap = effectivePointsRepo.refresh(includeDailyStats = false)
+                if (!disposed && hasToken()) applyHomePointsModel(homePointsTileModel(snap))
+            } catch (_: Exception) {
+                // repository 内部已做 fail-safe 降级
+            }
+        }
     }
 
     private fun refreshOrders(force: Boolean = false) {
@@ -294,6 +357,7 @@ class HomeScreen(
             tag = "home_points_tile"
         }
         pointsTileView = pTile
+        applyHomePointsModel(homePointsTileModel(effectivePointsRepo.snapshot.copy(loggedIn = hasToken())))
         val oTile = HomeTiles.create(context)
         ordersTileView = oTile
         tileRow.addView(pTile, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {

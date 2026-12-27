@@ -2,7 +2,12 @@ package com.lite.shower.ui.shell
 
 import android.app.Activity
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.lite.shower.data.DeviceStore
+import com.lite.shower.data.PointsRepository
+import com.lite.shower.data.TokenStore
 import com.lite.shower.session.ActionResult
 import com.lite.shower.session.SessionStage
 import com.lite.shower.session.SessionState
@@ -13,12 +18,20 @@ import com.lite.shower.ui.components.D2DialogSpec
 import com.lite.shower.ui.components.D4DialogSpec
 import com.lite.shower.ui.components.ModalController
 import com.lite.shower.ui.components.ModalShellView
+import com.lite.shower.ui.components.PointsDeductMode
+import com.lite.shower.ui.components.PointsDeductRowView
+import com.lite.shower.ui.components.PointsDeductSpec
+import com.lite.shower.ui.components.PointsWidgets
 import com.lite.shower.ui.components.UiCards
 import com.lite.shower.ui.screens.DeviceDisplay
+import com.lite.shower.ui.screens.PointsLogic
 import com.lite.shower.ui.screens.UiNoticeTone
 import com.lite.shower.ui.screens.uiText
 import com.lite.shower.ui.screens.uiVlp
 import com.lite.shower.ui.theme.DesignTokens
+import com.lite.shower.ui.theme.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 核心弹窗宿主：D2 / D4 / 17 统一通过 ModalController 插入 rootFrame 的第 1 层，
@@ -37,21 +50,42 @@ class OverlayHost(
     private val modal = ModalController(activity)
     private var lastKind: String? = null
     private var lastKey: String = ""
+    private var d2RuleJob: Job? = null
+    private var d2RiskJob: Job? = null
+    private var d2DeductRow: PointsDeductRowView? = null
+    @Volatile
+    private var d2UseIntegral: Boolean = false
+    var lastDeductModeForDebug: PointsDeductMode? = null
+        private set
+    var lastDeductUseIntegralForDebug: Boolean = false
+        private set
 
     val activeKind: String? get() = modal.activeKind
 
     fun isShowing(): Boolean = modal.isShowing()
 
     fun hide() {
+        resetD2Deduct()
         if (modal.isShowing()) modal.dismissOverlay(notifyCallback = false)
         lastKind = null
         lastKey = ""
     }
 
     fun dismissAll() {
+        resetD2Deduct()
         modal.dismissAll(notifyCallback = false)
         lastKind = null
         lastKey = ""
+    }
+
+    private fun resetD2Deduct() {
+        d2RuleJob?.cancel()
+        d2RuleJob = null
+        d2RiskJob?.cancel()
+        d2RiskJob = null
+        d2DeductRow = null
+        d2UseIntegral = false
+        lastDeductModeForDebug = null
     }
 
     fun render(state: SessionState) {
@@ -146,12 +180,18 @@ class OverlayHost(
             methodText = "method=15",
             confirmText = "确认启动一次",
             cancelText = "取消",
-            pointsSpec = null,
+            pointsSpec = null, // 抵扣行由本宿主在弹窗生命周期内原地绑定，避免 key 变化重建 D2 壳
             onConfirm = {
-                when (val result = controller.startUnlock()) {
-                    is ActionResult.Accepted -> modal.dismissOverlay(notifyCallback = false)
+                lastDeductUseIntegralForDebug = d2UseIntegral
+                val selected = d2UseIntegral
+                when (val result = controller.startUnlock(useIntegral = selected)) {
+                    is ActionResult.Accepted -> {
+                        resetD2Deduct()
+                        modal.dismissOverlay(notifyCallback = false)
+                    }
                     is ActionResult.Rejected -> {
                         if (result.requiresLogin) {
+                            resetD2Deduct()
                             dismissD2AndResetUnlessTimeout()
                             onRequiresLogin()
                         } else {
@@ -163,6 +203,18 @@ class OverlayHost(
             onCancel = { cancelD2() }
         )
         val shell = AppDialogs.buildD2Shell(activity, spec) { cancelD2() }
+        val deductRow = PointsWidgets.deductRow(
+            activity,
+            PointsDeductSpec(mode = PointsDeductMode.HIDDEN, onToggleRequest = {})
+        ).apply {
+            tag = "d2_points_deduct_row"
+            visibility = android.view.View.GONE
+        }
+        shell.addSlotView(deductRow)
+        d2DeductRow = deductRow
+        d2UseIntegral = false
+        lastDeductModeForDebug = PointsDeductMode.HIDDEN
+        lastDeductUseIntegralForDebug = false
         modal.showInOverlay(
             parent = rootFrame,
             insertIndex = 1,
@@ -171,7 +223,90 @@ class OverlayHost(
             kind = KIND_D2,
             onCancel = null
         )
+        startD2DeductFlow(shell, deductRow)
         return true
+    }
+
+    private fun startD2DeductFlow(shell: ModalShellView, row: PointsDeductRowView) {
+        d2RuleJob?.cancel()
+        d2RiskJob?.cancel()
+        val tokenStore = TokenStore(activity)
+        val token = tokenStore.loadToken().trim()
+        val scope = (activity as? LifecycleOwner)?.lifecycleScope ?: return
+        val repo = PointsRepository.getInstance(activity) { tokenStore.loadToken() }
+        var integralTotal = 0
+        var amountText = "—"
+        var minUsage = 0
+
+        fun bind(mode: PointsDeductMode, onToggle: (Boolean) -> Unit) {
+            lastDeductModeForDebug = mode
+            if (mode == PointsDeductMode.HIDDEN) {
+                row.visibility = android.view.View.GONE
+                (row.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                    lp.topMargin = 0
+                    row.layoutParams = lp
+                }
+                return
+            }
+            row.visibility = android.view.View.VISIBLE
+            (row.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.topMargin = activity.dp(DesignTokens.MODAL_ITEM_SPACING)
+                row.layoutParams = lp
+            }
+            row.bindSpec(
+                PointsDeductSpec(
+                    mode = mode,
+                    integralTotalText = integralTotal.toString(),
+                    integralAmountText = amountText,
+                    minThresholdText = minUsage.toString(),
+                    onToggleRequest = onToggle
+                )
+            )
+        }
+
+        lateinit var onToggle: (Boolean) -> Unit
+        onToggle = { wantOn ->
+            if (wantOn) {
+                d2RiskJob?.cancel()
+                bind(PointsDeductMode.CHECKING, onToggle)
+                d2RiskJob = scope.launch {
+                    val risk = repo.checkRiskNow()
+                    if (!modal.isShowing() || modal.activeKind != KIND_D2 || d2DeductRow !== row) return@launch
+                    val next = PointsLogic.deductModeAfterRiskCheck(risk.ok, risk.value)
+                    if (next == PointsDeductMode.ENABLED_ON) {
+                        d2UseIntegral = true
+                        bind(PointsDeductMode.ENABLED_ON, onToggle)
+                    } else {
+                        // fail-closed：接口失败或风控命中均强制回关，开关不记忆
+                        d2UseIntegral = false
+                        bind(PointsDeductMode.BLOCKED, onToggle)
+                    }
+                }
+            } else {
+                d2RiskJob?.cancel()
+                d2UseIntegral = false
+                bind(PointsDeductMode.DEFAULT_OFF, onToggle)
+            }
+        }
+
+        bind(PointsDeductMode.HIDDEN, onToggle)
+        if (token.isEmpty()) return
+        d2RuleJob = scope.launch {
+            val rule = repo.loadLimitRule()
+            val bal = if (rule.ok && (rule.value?.integralTotal ?: 0) > 0) repo.loadUserBalanceOnce() else null
+            if (!modal.isShowing() || modal.activeKind != KIND_D2 || d2DeductRow !== row) return@launch
+            if (tokenStore.loadToken().trim() != token) return@launch
+            integralTotal = if (rule.ok) rule.value?.integralTotal ?: 0 else 0
+            minUsage = rule.value?.minUsageCount ?: 0
+            amountText = bal?.value?.let { PointsLogic.serverApproxAmount(it.integralAmount) } ?: "—"
+            val mode = PointsLogic.initialDeductMode(
+                loggedIn = token.isNotBlank(),
+                ruleOk = rule.ok,
+                integralTotal = integralTotal,
+                isUserIntegral = rule.value?.isUserIntegral ?: false
+            )
+            bind(mode, onToggle)
+        }
     }
 
     private fun cancelD2() {

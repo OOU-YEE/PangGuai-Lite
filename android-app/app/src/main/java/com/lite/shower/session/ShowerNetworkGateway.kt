@@ -17,7 +17,8 @@ interface ShowerNetworkGateway {
         skuId: String,
         lat: Double,
         lng: Double,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        useIntegral: Boolean = false
     ): Pair<Boolean, String>
 
     suspend fun pollMsgSync(msgId: String, onAttempt: (Int, Boolean, String) -> Unit): Boolean
@@ -43,9 +44,10 @@ class QiekjNetworkGateway(private val client: QiekjClient) : ShowerNetworkGatewa
         skuId: String,
         lat: Double,
         lng: Double,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        useIntegral: Boolean
     ): Pair<Boolean, String> {
-        return client.unlockOnce(pre, skuId, lat, lng, onLog)
+        return client.unlockOnce(pre, skuId, lat, lng, onLog, useIntegral)
     }
 
     override suspend fun pollMsgSync(msgId: String, onAttempt: (Int, Boolean, String) -> Unit): Boolean {

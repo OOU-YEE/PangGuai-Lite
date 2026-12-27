@@ -465,7 +465,7 @@ class ShowerSessionController(
         }
     }
 
-    fun startUnlock(): ActionResult {
+    fun startUnlock(useIntegral: Boolean = false): ActionResult {
         val epoch: Long
         val seq: Long
         val pre: PrecheckResult
@@ -533,7 +533,7 @@ class ShowerSessionController(
 
         unlockJob = scope.launch {
             try {
-                val (ok, payload) = network.unlockOnce(pre, skuId, lat, lng) { }
+                val (ok, payload) = network.unlockOnce(pre, skuId, lat, lng, { }, useIntegral = useIntegral)
                 if (epoch != sessionEpoch.get()) return@launch
                 if (!ok) {
                     val seqNow = requestSeq.incrementAndGet()

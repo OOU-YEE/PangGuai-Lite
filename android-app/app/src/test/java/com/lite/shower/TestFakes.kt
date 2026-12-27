@@ -75,7 +75,8 @@ class FakeNetworkGateway : ShowerNetworkGateway {
         skuId: String,
         lat: Double,
         lng: Double,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        useIntegral: Boolean
     ): Pair<Boolean, String> {
         unlockCalls.incrementAndGet()
         return unlockHandler(skuId)

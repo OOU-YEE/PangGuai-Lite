@@ -77,6 +77,19 @@ class QiekjClient {
         const val UNLOCK_PATH = "/goods/shower/unlock"
         const val REMOTE_END_PATH = "/shower/goods/remoteEnd"
 
+        internal val POINTS_READ_PATHS: Set<String> = setOf(
+            "/user/balance",
+            "/userIntegral/limitRule",
+            "/integralRecord/integralDailStatistics",
+            "/userIntegral/checkUserIsRisk",
+            "/integralCaptcha/isCaptcha"
+        )
+        internal val SIGNIN_APPROVED_PATHS: Set<String> = setOf(
+            // 签到写动作，用户已批准（无资金/出水副作用）；固定精确路径，不放开 signin/ 通配
+            "/signin/signInAcList",
+            "/signin/todaySignIn",
+            "/signin/doUserSignIn"
+        )
         private val READ_PATHS = setOf(
             "/captcha/checkCaptchaValid",
             "/common/sms/sendCode/captcha",
@@ -90,11 +103,12 @@ class QiekjClient {
             "/goods/shower/sync",
             "/order/list",
             "/order/detail"
-        )
+        ) + POINTS_READ_PATHS + SIGNIN_APPROVED_PATHS
         private val BLACKLIST = listOf(
             "ble/shower/unlock", "water/unlock", "trade/create",
-            "afterpay/creating", "alipay/", "signin/", "user/info/edit"
+            "afterpay/creating", "alipay/", "user/info/edit"
         )
+        private val APPROVED_SIGNIN_EXACT = SIGNIN_APPROVED_PATHS
         private val FORM_EXTRA = " \"':;<=>@[]^`{}|/\\?#&!\$(),~"
         private val lock = Mutex()
 
@@ -135,9 +149,9 @@ class QiekjClient {
             return null
         }
 
-        fun defaultPromotionsJson(): String {
+        fun defaultPromotionsJson(useIntegral: Boolean = false): String {
             val arr = JSONArray()
-            val types = listOf("-6", "-7", "-8")
+            val types = listOf("-6", "-7", if (useIntegral) "8" else "-8")
             val oldIds = listOf("", "", "0")
             for (i in types.indices) {
                 arr.put(JSONObject().apply {
@@ -169,7 +183,9 @@ class QiekjClient {
 
     private fun assertAllowed(path: String, kind: String = "") {
         val low = path.lowercase()
-        for (bad in BLACKLIST) if (low.contains(bad)) throw IllegalStateException("黑名单接口拦截: $path")
+        if (path !in APPROVED_SIGNIN_EXACT) {
+            for (bad in BLACKLIST) if (low.contains(bad)) throw IllegalStateException("黑名单接口拦截: $path")
+        }
         if (path == UNLOCK_PATH || path == REMOTE_END_PATH) {
             if (kind != path) throw IllegalStateException("写接口必须通过专用流程调用: $path")
             return
@@ -381,7 +397,8 @@ class QiekjClient {
         skuId: String,
         lat: Double,
         lng: Double,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        useIntegral: Boolean = false
     ): Pair<Boolean, String> = lock.withLock {
         if (token.isBlank()) return@withLock Pair(false, "未登录或 Token 为空")
         if (lat !in 18.0..54.0 || lng !in 73.0..136.0) return@withLock Pair(false, "经纬度不在合理范围，请先获取现场定位")
@@ -390,7 +407,7 @@ class QiekjClient {
         onLog("addUserAfterPayChannel(method=15): code=${ch.code} ${ch.msg}")
         if (!ch.isCodeOk) return@withLock Pair(false, "支付渠道绑定失败（需先在原 App 开通支付宝免密）：code=${ch.code} msg=${ch.msg}")
 
-        val params = mapOf("skuId" to skuId, "promotions" to defaultPromotionsJson())
+        val params = mapOf("skuId" to skuId, "promotions" to defaultPromotionsJson(useIntegral))
         val extra = mapOf("imei" to pre.sn, "categoryCode" to pre.categoryCode, "lat" to lat.toString(), "lng" to lng.toString())
         val r = callApi(UNLOCK_PATH, params, extra, kind = UNLOCK_PATH)
         onLog("shower/unlock: code=${r.code} msg=${r.msg}")
@@ -402,6 +419,30 @@ class QiekjClient {
         }
         return@withLock Pair(false, "解锁未成功：code=${r.code} msg=${r.msg} ${r.transportError ?: ""}")
     }
+
+    suspend fun signInAcList(tokenOverride: String? = null): ApiResult =
+        callApi("/signin/signInAcList", tokenOverride = tokenOverride)
+
+    suspend fun todaySignIn(tokenOverride: String? = null): ApiResult =
+        callApi("/signin/todaySignIn", tokenOverride = tokenOverride)
+
+    suspend fun doUserSignIn(activityId: String, tokenOverride: String? = null): ApiResult =
+        callApi("/signin/doUserSignIn", mapOf("activityId" to activityId), tokenOverride = tokenOverride)
+
+    suspend fun limitRule(tokenOverride: String? = null): ApiResult =
+        callApi("/userIntegral/limitRule", tokenOverride = tokenOverride)
+
+    suspend fun userBalance(tokenOverride: String? = null): ApiResult =
+        callApi("/user/balance", tokenOverride = tokenOverride)
+
+    suspend fun dailStatistics(tokenOverride: String? = null): ApiResult =
+        callApi("/integralRecord/integralDailStatistics", tokenOverride = tokenOverride)
+
+    suspend fun checkUserIsRisk(tokenOverride: String? = null): ApiResult =
+        callApi("/userIntegral/checkUserIsRisk", tokenOverride = tokenOverride)
+
+    suspend fun isCaptcha(tokenOverride: String? = null): ApiResult =
+        callApi("/integralCaptcha/isCaptcha", tokenOverride = tokenOverride)
 
     suspend fun pollMsgSync(msgId: String, onAttempt: (Int, Boolean, String) -> Unit): Boolean {
         for (attempt in 1..15) {

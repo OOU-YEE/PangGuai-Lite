@@ -8,6 +8,7 @@ import com.lite.shower.BuildConfig
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.DeviceStoreThemeBridge
 import com.lite.shower.data.TokenStore
+import com.lite.shower.data.PointsRepository
 import com.lite.shower.session.SessionState
 import com.lite.shower.ui.components.BasicIconType
 import com.lite.shower.ui.components.InfoRowView
@@ -16,6 +17,7 @@ import com.lite.shower.ui.components.PageHeaders
 import com.lite.shower.ui.components.ThemeCards
 import com.lite.shower.ui.components.ThemePreviewCard
 import com.lite.shower.ui.components.UiCards
+import com.lite.shower.ui.components.UiSwitchView
 import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.InkDarkPalette
 import com.lite.shower.ui.theme.ThemeManager
@@ -33,7 +35,8 @@ class SettingsScreen(
     private val onOpenAppearance: () -> Unit,
     private val onOpenGuide: () -> Unit,
     private val onOpenAbout: () -> Unit,
-    private val onBack: () -> Unit
+    private val onBack: () -> Unit,
+    private val onAutoSignInChanged: ((Boolean) -> Unit)? = null
 ) : Screen {
     override val rootView: FrameLayout = FrameLayout(context).apply {
         tag = "settings_screen"
@@ -52,17 +55,44 @@ class SettingsScreen(
         val defaultName = deviceStore.defaultDevice()?.name ?: "未添加设备"
         val themeName = ThemeManager.current.displayName
         val version = BuildConfig.VERSION_NAME
-        val key = listOf(tokenStatus, defaultName, themeName, version).joinToString("|")
+        val autoSignIn = PointsRepository.autoSignInEnabled(context)
+        val key = listOf(tokenStatus, defaultName, themeName, version, autoSignIn.toString()).joinToString("|")
         if (key == lastKey) return
         lastKey = key
-        rebuild(tokenStatus, defaultName, themeName, version)
+        rebuild(tokenStatus, defaultName, themeName, version, autoSignIn)
     }
 
-    private fun rebuild(tokenStatus: String, defaultName: String, themeName: String, version: String) {
+    private fun rebuild(tokenStatus: String, defaultName: String, themeName: String, version: String, autoSignIn: Boolean) {
         rootView.removeAllViews()
         val scaffold = context.buildPageScaffold(PageHeaders.subPage(context, "设置", onBack))
         val group = UiCards.group(context)
         group.addView(ListRows.settings(context, BasicIconType.USER, "登录", "短信验证码登录或 Token 导入", tokenStatus, true, onOpenAccount))
+        val switchView = UiSwitchView(context).apply {
+            tag = "auto_signin_switch"
+            contentDescription = "自动签到"
+            setChecked(autoSignIn, animate = false)
+            onToggleRequest = { target ->
+                PointsRepository.setAutoSignInEnabled(context, target)
+                setChecked(target, animate = true)
+                lastKey = ""
+                onAutoSignInChanged?.invoke(target)
+            }
+        }
+        val autoRow = ListRows.settings(
+            ctx = context,
+            icon = BasicIconType.CHECK,
+            title = "自动签到",
+            subtitle = "打开 App 时自动完成今日签到",
+            showDivider = true,
+            onClick = null
+        ).apply {
+            tag = "auto_signin_row"
+            setActionView(switchView)
+            setOnClickListener {
+                if (switchView.isEnabled) switchView.performClick()
+            }
+        }
+        group.addView(autoRow)
         group.addView(ListRows.settings(context, BasicIconType.DEVICE, "设备管理", "添加设备、切换默认与状态检测", defaultName, true, onOpenDevices))
         group.addView(ListRows.settings(context, BasicIconType.PALETTE, "外观", "浅色暖石 / 暗色墨玉", themeName, true, onOpenAppearance))
         group.addView(ListRows.settings(context, BasicIconType.GUIDE, "使用说明", "启动、出水与结束注意事项", null, true, onOpenGuide))

@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.lite.shower.data.DeviceStore
+import com.lite.shower.data.PointsRepository
 import com.lite.shower.data.TokenStore
 import com.lite.shower.session.ActionResult
 import com.lite.shower.session.FlowMode
@@ -52,6 +53,8 @@ import com.lite.shower.ui.screens.AboutScreen
 import com.lite.shower.ui.screens.AppearanceScreen
 import com.lite.shower.ui.screens.GuideScreen
 import com.lite.shower.ui.screens.Phase4Logic
+import com.lite.shower.ui.screens.PointsCenterScreen
+import com.lite.shower.ui.screens.PointsLogic
 import com.lite.shower.ui.screens.RecoveryUnconfirmedScreen
 import com.lite.shower.ui.screens.RecoveryVerifyingScreen
 import com.lite.shower.ui.screens.RemoteEndAcceptedScreen
@@ -88,7 +91,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG_SN_ADD = "page_07a"
         private const val TAG_FLOW_LOADING = "page_08_flow"
         private const val TAG_FLOW_PASS = "page_flow_pass"
-        private const val TAG_POINTS = "page_35_placeholder"
+        private const val TAG_POINTS = "page_35"
         private const val TAG_ORDERS = "page_36_orders"
         private const val TAG_ORDER_DETAIL = "page_37_order"
 
@@ -103,6 +106,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var screenContainer: FrameLayout
     private lateinit var router: ScreenRouter
+    private val pointsRepository: PointsRepository by lazy {
+        PointsRepository.getInstance(this) { tokenStore.loadToken() }
+    }
+    private var autoSignInJob: kotlinx.coroutines.Job? = null
     private lateinit var controlBarHost: ControlBarHost
     private lateinit var overlayHost: OverlayHost
     private val screenCache = mutableMapOf<AppRoute, Screen>()
@@ -252,6 +259,7 @@ class MainActivity : AppCompatActivity() {
             recoveredControllerRef = WeakReference(controller)
             controller.recoverOnColdStart()
         }
+        scheduleAutoSignInIfNeeded()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -310,6 +318,11 @@ class MainActivity : AppCompatActivity() {
         if (::overlayHost.isInitialized) {
             overlayHost.dismissAll()
         }
+        if (::router.isInitialized) {
+            router.disposeAll()
+        }
+        screenCache.values.forEach { screen -> screen.onDispose() }
+        screenCache.clear()
         super.onDestroy()
     }
 
@@ -510,14 +523,15 @@ class MainActivity : AppCompatActivity() {
             hasToken = { hasToken },
             actions = HomeActions(
                 onOpenSettings = { openSettings() },
-                onOpenPoints = { openPointsPlaceholder() },
+                onOpenPoints = { openPointsCenter() },
                 onOpenLogin = { openAccount() },
                 onOpenDevices = { openDevices() },
                 onAddDeviceScan = { launchScan(ScanMode.ADD) },
                 onOpenOrders = { openOrderList() }
             ),
             tokenProvider = { tokenStore.loadToken() },
-            scope = lifecycleScope
+            scope = lifecycleScope,
+            pointsRepository = pointsRepository
         )
         AppRoute.CHECKING -> CheckingScreen(this)
         AppRoute.PRECHECK_PASS,
@@ -1006,7 +1020,8 @@ class MainActivity : AppCompatActivity() {
                 onOpenAppearance = { openAppearance() },
                 onOpenGuide = { openGuideFromSettings() },
                 onOpenAbout = { openAbout() },
-                onBack = { finishFlowToTag(ScreenRouter.BASE_TAG) }
+                onBack = { finishFlowToTag(ScreenRouter.BASE_TAG) },
+                onAutoSignInChanged = { enabled -> if (enabled) scheduleAutoSignInIfNeeded() }
             )
         )
     }
@@ -1024,7 +1039,9 @@ class MainActivity : AppCompatActivity() {
         scope = lifecycleScope,
         onTokenChanged = {
             hasToken = tokenStore.loadToken().isNotBlank()
-            (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
+            if (router.baseRoute == AppRoute.HOME && router.depth == 1) {
+                (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
+            }
             router.topScreen?.let { top ->
                 top.render(controller.state.value)
             }
@@ -1136,14 +1153,49 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun openPointsPlaceholder() {
+    private fun openPointsPlaceholder() = openPointsCenter()
+
+    private fun openPointsCenter() {
+        if (router.topTag == TAG_POINTS) return
         pushSecondary(
             AppRoute.POINTS_CENTER,
             TAG_POINTS,
-            PlaceholderScreen(this, "积分中心", "积分与签到接口尚未接入，将在后续版本提供。当前页面仅展示占位信息，不调用任何积分接口。") {
-                router.pop()
-            }
+            PointsCenterScreen(
+                context = this,
+                repository = pointsRepository,
+                tokenProvider = { tokenStore.loadToken() },
+                scope = lifecycleScope,
+                onBack = { router.pop() },
+                onOpenLogin = { openAccount() }
+            )
         )
+    }
+
+    /**
+     * Lite 增强自动签到：冷启动不阻塞首帧，进程内最多一次；
+     * UNLOCKING/CONFIRMING/RUNNING 期间延后到回主页，一直锁定到进程结束则放弃本次。
+     */
+    internal fun scheduleAutoSignInIfNeeded() {
+        if (!PointsRepository.autoSignInEnabled(this)) return
+        if (autoSignInJob?.isActive == true) return
+        autoSignInJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(900L)
+            repeat(40) { round ->
+                val state = controller.state.value
+                if (!state.isStartLocked) {
+                    val ok = runCatching {
+                        pointsRepository.tryAutoSignIn(stageLocked = state.isStartLocked, attemptTag = "home_round_$round")
+                    }.getOrDefault(false)
+                    if (ok) {
+                        if (router.baseRoute == AppRoute.HOME && router.depth == 1) {
+                            (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
+                        }
+                    }
+                    return@launch
+                }
+                kotlinx.coroutines.delay(1500L)
+            }
+        }
     }
 
     private fun openOrderList() {

@@ -12,6 +12,15 @@ import com.lite.shower.MainActivity
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.OrdersDataSource
 import com.lite.shower.data.OrdersFetchResult
+import com.lite.shower.data.DailyStatsData
+import com.lite.shower.data.LimitRuleData
+import com.lite.shower.data.PointsDataSource
+import com.lite.shower.data.PointsFetch
+import com.lite.shower.data.PointsRepository
+import com.lite.shower.data.SignInActivityInfo
+import com.lite.shower.data.SignInOutcome
+import com.lite.shower.data.UserBalanceData
+import com.lite.shower.data.QiekjClient
 import com.lite.shower.data.PrecheckResult
 import com.lite.shower.data.SavedDevice
 import com.lite.shower.data.SessionClue
@@ -62,7 +71,23 @@ object FakeSessionRuntime {
     @Volatile var flipSkuUnavailabilityOnNextCall: Boolean = false
     @Volatile var skuFlipMode: Boolean = false
     @Volatile var orderScenario: String = "normal"
+    @Volatile var pointsScenario: String = "normal"
+    @Volatile var isCaptchaDelayMs: Long = 150L
+    @Volatile var rawDailyStatsJson: String? = null
+    @Volatile var lastDailyStatsParserTrace: String = ""
+    @Volatile var lastDoSignInTokenSuffix: String = ""
+    @Volatile var lastDoSignInActivityId: String = ""
+    const val SWITCH_TOKEN_B = "DEBUG_SWITCH_TOKEN_B_002"
+    @Volatile var lastUnlockUseIntegral: Boolean = false
+    @Volatile var lastUnlockPromotionsJson: String = ""
     val fakeLoginCalls = AtomicInteger(0)
+    val signInDoCalls = AtomicInteger(0)
+    val isCaptchaCalls = AtomicInteger(0)
+    val balanceCalls = AtomicInteger(0)
+    val todaySignInCalls = AtomicInteger(0)
+    val limitRuleCalls = AtomicInteger(0)
+    val riskCalls = AtomicInteger(0)
+    val unlockUseIntegralLog = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val bgDriveJobs = java.util.concurrent.CopyOnWriteArrayList<kotlinx.coroutines.Job>()
     val skuPrecheckCallCounter = AtomicInteger(0)
 
@@ -95,6 +120,21 @@ object FakeSessionRuntime {
         unlockCalls.set(0)
         syncCalls.set(0)
         remoteEndCalls.set(0)
+        pointsScenario = "normal"
+        isCaptchaDelayMs = 150L
+        rawDailyStatsJson = null
+        lastDailyStatsParserTrace = ""
+        lastDoSignInTokenSuffix = ""
+        lastDoSignInActivityId = ""
+        lastUnlockUseIntegral = false
+        lastUnlockPromotionsJson = ""
+        signInDoCalls.set(0)
+        isCaptchaCalls.set(0)
+        balanceCalls.set(0)
+        todaySignInCalls.set(0)
+        limitRuleCalls.set(0)
+        riskCalls.set(0)
+        unlockUseIntegralLog.clear()
     }
 }
 
@@ -245,6 +285,183 @@ private fun wireFakeOrdersScenario(scenario: String) {
     OrdersDataSource.setDebugOverrideForTest(if (scenario == "real") null else FakeOrdersDataSource(scenario))
 }
 
+private fun wireFakePointsScenario(scenario: String) {
+    FakeSessionRuntime.pointsScenario = scenario
+    PointsDataSource.setDebugOverrideForTest(
+        if (scenario == "real") null else buildDebugPointsSource(scenario)
+    )
+}
+
+/**
+ * A1 debug 桥接源：余额/签到等仍走 FakePointsDataSource（零真实网络），
+ * 唯独 dailStatistics 走真实 QiekjPointsDataSource.dailStatistics（org.json + PointsLogic 字段解析），
+ * 其 HTTP 层由 rawDailyStatsJson 在 ApiResult 层注入，绝不直返 DTO。
+ */
+private fun buildDebugPointsSource(scenario: String): PointsDataSource {
+    val delegate = FakePointsDataSource(scenario)
+    return object : PointsDataSource by delegate {
+        override suspend fun dailStatistics(token: String): PointsFetch<DailyStatsData> {
+            if (scenario == "token_switch_slow") {
+                return accountSwitchStats(token)
+            }
+            val raw = FakeSessionRuntime.rawDailyStatsJson ?: return delegate.dailStatistics(token)
+            val apiResult = try {
+                val obj = org.json.JSONObject(raw)
+                val code = if (obj.has("code")) obj.optInt("code") else 0
+                val msg = obj.optString("msg", "ok")
+                val data: Any? = when {
+                    obj.has("data") && !obj.isNull("data") -> obj.get("data")
+                    obj.has("dailyEarnIntegral") || obj.has("dailyUnearnedIntegral") || obj.has("dailyEarnedIntegral") -> obj
+                    else -> null
+                }
+                com.lite.shower.data.ApiResult(httpStatus = 200, code = code, msg = msg, data = data)
+            } catch (e: Exception) {
+                com.lite.shower.data.ApiResult(httpStatus = 200, code = -1, msg = "raw json parse fail: ${e.message}")
+            }
+            val realSource = com.lite.shower.data.QiekjPointsDataSource(
+                tokenProvider = { token },
+                dailStatsApiOverride = { apiResult }
+            )
+            val res = realSource.dailStatistics(token)
+            FakeSessionRuntime.lastDailyStatsParserTrace =
+                "ok=${res.ok} earned=${res.value?.dailyEarned} unearned=${res.value?.dailyUnearned} msg=${res.msg}"
+            Log.i(FakeSessionRuntime.TAG, "A1_REAL_PARSER_TRACE ${FakeSessionRuntime.lastDailyStatsParserTrace} raw=$raw")
+            return res
+        }
+
+        override suspend fun userBalance(token: String): PointsFetch<UserBalanceData> =
+            if (scenario == "token_switch_slow") accountSwitchBalance(token) else delegate.userBalance(token)
+
+        override suspend fun todaySignIn(token: String): PointsFetch<Boolean> =
+            if (scenario == "token_switch_slow") {
+                delay(if (token == FakeSessionRuntime.SWITCH_TOKEN_B) 200L else 5000L)
+                PointsFetch(true, token != FakeSessionRuntime.SWITCH_TOKEN_B)
+            } else delegate.todaySignIn(token)
+
+        override suspend fun signInActivity(token: String): PointsFetch<SignInActivityInfo> =
+            if (scenario == "token_switch_slow") accountSwitchActivity(token) else delegate.signInActivity(token)
+
+        override suspend fun doSignIn(token: String, activityId: String): PointsFetch<SignInOutcome> =
+            if (scenario == "token_switch_slow") {
+                FakeSessionRuntime.lastDoSignInTokenSuffix = token.takeLast(4)
+                FakeSessionRuntime.lastDoSignInActivityId = activityId
+                Log.i(FakeSessionRuntime.TAG, "DO_SIGNIN_TRACE tokenTail=${token.takeLast(4)} activityId=$activityId")
+                PointsFetch(true, SignInOutcome("12", "8"))
+            } else delegate.doSignIn(token, activityId)
+    }
+}
+
+private suspend fun accountSwitchBalance(token: String): PointsFetch<UserBalanceData> {
+    if (token == FakeSessionRuntime.SWITCH_TOKEN_B) {
+        delay(200L)
+        return PointsFetch(true, UserBalanceData("222", "0.55", "2220"))
+    }
+    delay(5000L)
+    return PointsFetch(true, UserBalanceData("111", "0.11", "1110"))
+}
+
+private suspend fun accountSwitchActivity(token: String): PointsFetch<SignInActivityInfo> {
+    if (token == FakeSessionRuntime.SWITCH_TOKEN_B) {
+        delay(200L)
+        return PointsFetch(true, SignInActivityInfo("ACT_B_DEBUG_002", 8))
+    }
+    delay(300L)
+    return PointsFetch(true, SignInActivityInfo("ACT_A_DEBUG_001", 3))
+}
+
+private suspend fun accountSwitchStats(token: String): PointsFetch<DailyStatsData> {
+    if (token == FakeSessionRuntime.SWITCH_TOKEN_B) {
+        delay(250L)
+        return PointsFetch(true, DailyStatsData(12, 36))
+    }
+    delay(5000L)
+    return PointsFetch(true, DailyStatsData(0, 10))
+}
+
+/** Debug-only 积分/签到/抵扣 fake 源：零真实网络与扣费，覆盖四态、六态、滑块与自动签到分支。 */
+class FakePointsDataSource(private val scenario: String) : PointsDataSource {
+    @Volatile
+    private var signedState: Boolean = scenario == "signed"
+
+    private fun msgFail(text: String, code: Int = 500) = PointsFetch<Nothing>(false, msg = text, code = code)
+
+    override suspend fun userBalance(token: String): PointsFetch<UserBalanceData> {
+        FakeSessionRuntime.balanceCalls.incrementAndGet()
+        delay(220L)
+        if (scenario == "fail" || scenario == "balance_fail") {
+            return PointsFetch(false, msg = "余额接口返回失败：系统维护中（模拟服务端原文）", code = 5001)
+        }
+        val integral = if (signedState) "132" else "120"
+        val amount = if (scenario == "amount_invalid") "-5" else if (signedState) "0.33" else "0.30"
+        return PointsFetch(
+            true,
+            UserBalanceData(integralText = integral, integralAmount = amount, cumulateIntegralText = "1250")
+        )
+    }
+
+    override suspend fun todaySignIn(token: String): PointsFetch<Boolean> {
+        FakeSessionRuntime.todaySignInCalls.incrementAndGet()
+        delay(180L)
+        if (scenario == "fail") return PointsFetch(false, msg = "签到状态查询失败：服务异常（模拟原文）", code = 5002)
+        return PointsFetch(true, signedState)
+    }
+
+    override suspend fun signInActivity(token: String): PointsFetch<SignInActivityInfo> {
+        delay(120L)
+        return PointsFetch(true, SignInActivityInfo("FAKE_SIGN_ACT_001", if (signedState) 5 else 4))
+    }
+
+    override suspend fun doSignIn(token: String, activityId: String): PointsFetch<SignInOutcome> {
+        FakeSessionRuntime.signInDoCalls.incrementAndGet()
+        delay(if (scenario == "sign_inflight") 2000L else 700L)
+        if (scenario == "sign_fail") {
+            return PointsFetch(false, msg = "签到未成功：今日名额已满（模拟服务端 msg 原文）", code = 4101)
+        }
+        if (scenario == "sign_verify" || scenario == "auto_verify_captcha") {
+            return PointsFetch(false, msg = "操作存在风险，请先完成滑块安全验证（模拟风控原文）", code = 4020)
+        }
+        signedState = true
+        return PointsFetch(true, SignInOutcome(totalIntegral = "12", totalDays = "5"))
+    }
+
+    override suspend fun dailStatistics(token: String): PointsFetch<DailyStatsData> {
+        delay(200L)
+        if (scenario == "fail") return PointsFetch(false, msg = "日统计查询失败（模拟）", code = 5003)
+        return PointsFetch(true, DailyStatsData(dailyEarned = if (signedState) 12 else 0, dailyUnearned = 36))
+    }
+
+    override suspend fun isCaptchaRequired(token: String): PointsFetch<Boolean> {
+        FakeSessionRuntime.isCaptchaCalls.incrementAndGet()
+        delay(FakeSessionRuntime.isCaptchaDelayMs)
+        return PointsFetch(true, scenario == "need_captcha" || scenario == "auto_verify_captcha")
+    }
+
+    override suspend fun limitRule(token: String): PointsFetch<LimitRuleData> {
+        FakeSessionRuntime.limitRuleCalls.incrementAndGet()
+        delay(250L)
+        return when (scenario) {
+            "deduct_rule_fail" -> PointsFetch(false, msg = "抵扣规则请求失败（模拟原文）", code = 5031)
+            "deduct_zero" -> PointsFetch(true, LimitRuleData(0, true, 100))
+            "deduct_gate" -> PointsFetch(true, LimitRuleData(120, false, 200))
+            else -> PointsFetch(true, LimitRuleData(120, true, 50))
+        }
+    }
+
+    override suspend fun checkUserIsRisk(token: String): PointsFetch<Boolean> {
+        FakeSessionRuntime.riskCalls.incrementAndGet()
+        if (scenario == "deduct_slow_check") {
+            delay(2500L)
+            return PointsFetch(true, false)
+        }
+        delay(350L)
+        return when (scenario) {
+            "deduct_risk" -> PointsFetch(true, true)
+            "deduct_risk_fail" -> PointsFetch(false, msg = "风控接口超时（模拟网络异常）", code = null)
+            else -> PointsFetch(true, false)
+        }
+    }
+}
+
 class FakeNetworkGateway : ShowerNetworkGateway {
     override suspend fun precheck(sn: String, onLog: (String) -> Unit): PrecheckResult {
         FakeSessionRuntime.precheckCalls.incrementAndGet()
@@ -356,9 +573,17 @@ class FakeNetworkGateway : ShowerNetworkGateway {
         skuId: String,
         lat: Double,
         lng: Double,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        useIntegral: Boolean
     ): Pair<Boolean, String> {
         FakeSessionRuntime.unlockCalls.incrementAndGet()
+        FakeSessionRuntime.lastUnlockUseIntegral = useIntegral
+        FakeSessionRuntime.unlockUseIntegralLog.add(useIntegral)
+        FakeSessionRuntime.lastUnlockPromotionsJson = QiekjClient.defaultPromotionsJson(useIntegral)
+        Log.i(
+            FakeSessionRuntime.TAG,
+            "FAKE_UNLOCK_RECEIVED useIntegral=$useIntegral promotions=${FakeSessionRuntime.lastUnlockPromotionsJson}"
+        )
         delay(FakeSessionRuntime.unlockDelayMs)
         return if (FakeSessionRuntime.unlockMode == "fail") {
             Pair(false, "启动失败：模拟风控拒绝\n第二行服务端原文")
@@ -414,6 +639,13 @@ class FakeSessionLauncherActivity : AppCompatActivity() {
         wireFakeOrdersScenario(intent.getStringExtra("orderScenario") ?: scenario.takeIf {
             it in setOf("empty", "fail", "paged", "unpaid", "refund", "missing_fields", "commission")
         } ?: "normal")
+        wireFakePointsScenario(intent.getStringExtra("pointsScenario") ?: "normal")
+        val autoSignPref = intent.hasExtra("autoSignInEnabled") && intent.getBooleanExtra("autoSignInEnabled", false)
+        PointsRepository.setAutoSignInEnabled(this, autoSignPref)
+        if (intent.hasExtra("autoSignInEnabled")) {
+            getSharedPreferences(DeviceStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().remove(PointsRepository.AUTO_SIGN_FAIL_DATE_KEY).apply()
+        }
         val palette = intent.getStringExtra("palette")
         val syncMode = intent.getStringExtra("syncMode")
         val syncDelay = intent.getStringExtra("syncDelayMs")?.toLongOrNull()
@@ -552,6 +784,214 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
             }
             ACTION_DEBUG_D1 -> {
                 when (val d1Action = intent.getStringExtra("action")) {
+                    "set_points_scenario" -> {
+                        val ps = intent.getStringExtra("pointsScenario") ?: "normal"
+                        FakeSessionRuntime.signInDoCalls.set(0)
+                        FakeSessionRuntime.isCaptchaCalls.set(0)
+                        FakeSessionRuntime.balanceCalls.set(0)
+                        FakeSessionRuntime.todaySignInCalls.set(0)
+                        FakeSessionRuntime.limitRuleCalls.set(0)
+                        FakeSessionRuntime.riskCalls.set(0)
+                        wireFakePointsScenario(ps)
+                        if (intent.hasExtra("autoSignInEnabled")) {
+                            PointsRepository.setAutoSignInEnabled(context, intent.getBooleanExtra("autoSignInEnabled", false))
+                        }
+                        if (intent.getBooleanExtra("noToken", false)) TokenStore(context).clear()
+                        else if (intent.getBooleanExtra("restoreToken", false)) TokenStore(context).saveToken(FakeSessionRuntime.DEMO_TOKEN)
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        act?.runOnUiThread {
+                            val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
+                            val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                            router.topScreen?.onShown()
+                            router.topScreen?.render(SessionRuntime.controller(context).state.value)
+                        }
+                        Log.i(
+                            FakeSessionRuntime.TAG,
+                            "POINTS_SCENARIO_SET scenario=$ps autoSign=${PointsRepository.autoSignInEnabled(context)}"
+                        )
+                    }
+                    "auto_signin_reset_and_run" -> {
+                        val repo = PointsRepository.getInstance(context) { TokenStore(context).loadToken() }
+                        repo.resetAutoSignInAttemptForDebug()
+                        if (intent.hasExtra("autoSignInEnabled")) {
+                            PointsRepository.setAutoSignInEnabled(context, intent.getBooleanExtra("autoSignInEnabled", false))
+                        }
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            val stage = SessionRuntime.controller(context).state.value
+                            val ok = repo.tryAutoSignIn(stage.isStartLocked, "debug_trigger")
+                            Log.i(
+                                FakeSessionRuntime.TAG,
+                                "AUTO_SIGNIN_DEBUG_RESULT ok=$ok log=${repo.lastAutoSignInAttemptLog} " +
+                                    "signDo=${FakeSessionRuntime.signInDoCalls.get()} isCaptchaCalls=${FakeSessionRuntime.isCaptchaCalls.get()} " +
+                                    "signedToday=${repo.snapshot.signedToday} verifyFlag=${repo.snapshot.autoSignVerifyRequired}"
+                            )
+                        }
+                    }
+                    "auto_signin_repeat_check" -> {
+                        val prefs = context.getSharedPreferences(DeviceStore.PREFS_NAME, Context.MODE_PRIVATE)
+                        val savedDate = prefs.getString(PointsRepository.AUTO_SIGN_FAIL_DATE_KEY, null)
+                        val repo = PointsRepository.getInstance(context) { TokenStore(context).loadToken() }
+                        repo.resetAutoSignInAttemptForDebug()
+                        FakeSessionRuntime.signInDoCalls.set(0)
+                        FakeSessionRuntime.isCaptchaCalls.set(0)
+                        if (intent.getBooleanExtra("clearDate", false)) {
+                            prefs.edit().remove(PointsRepository.AUTO_SIGN_FAIL_DATE_KEY).apply()
+                        } else if (savedDate != null) {
+                            prefs.edit().putString(PointsRepository.AUTO_SIGN_FAIL_DATE_KEY, savedDate).apply()
+                        }
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            val stage = SessionRuntime.controller(context).state.value
+                            val ok = repo.tryAutoSignIn(stage.isStartLocked, "repeat_check")
+                            Log.i(
+                                FakeSessionRuntime.TAG,
+                                "AUTO_SIGNIN_DEBUG_RESULT ok=$ok log=${repo.lastAutoSignInAttemptLog} signDo=${FakeSessionRuntime.signInDoCalls.get()}"
+                                    + " isCaptchaCalls=${FakeSessionRuntime.isCaptchaCalls.get()}"
+                            )
+                        }
+                    }
+                    "print_points_counts" -> {
+                        Log.i(
+                            FakeSessionRuntime.TAG,
+                            "POINTS_COUNTS balance=${FakeSessionRuntime.balanceCalls.get()} " +
+                                "today=${FakeSessionRuntime.todaySignInCalls.get()} signDo=${FakeSessionRuntime.signInDoCalls.get()} " +
+                                "isCaptcha=${FakeSessionRuntime.isCaptchaCalls.get()} limit=${FakeSessionRuntime.limitRuleCalls.get()} " +
+                                "risk=${FakeSessionRuntime.riskCalls.get()} stage=${SessionRuntime.controller(context).state.value.stage}"
+                        )
+                    }
+                    "r2_switch_token" -> {
+                        val mode = intent.getStringExtra("mode") ?: "B"
+                        val ts = TokenStore(context)
+                        when (mode) {
+                            "B" -> ts.saveToken(FakeSessionRuntime.SWITCH_TOKEN_B)
+                            "A" -> ts.saveToken(FakeSessionRuntime.DEMO_TOKEN)
+                            "clear" -> ts.clear()
+                        }
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        act?.runOnUiThread {
+                            val hasTokenField = act.javaClass.getDeclaredField("hasToken").apply { isAccessible = true }
+                            hasTokenField.setBoolean(act, ts.loadToken().isNotBlank())
+                            val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
+                            val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                            // 触发存活首页 onShown + render，等价于真实 importToken 后的界面恢复路径
+                            val cacheField = act.javaClass.getDeclaredField("screenCache").apply { isAccessible = true }
+                            val cache = cacheField.get(act) as Map<*, *>
+                            (cache.values.firstOrNull { it is com.lite.shower.ui.screens.HomeScreen } as? com.lite.shower.ui.screens.HomeScreen)?.let {
+                                it.onShown()
+                                it.render(SessionRuntime.controller(context).state.value)
+                            }
+                            router.topScreen?.let { top ->
+                                top.onShown()
+                                top.render(SessionRuntime.controller(context).state.value)
+                            }
+                            val m = act.javaClass.getDeclaredMethod("renderChrome", com.lite.shower.session.SessionState::class.java).apply { isAccessible = true }
+                            m.invoke(act, SessionRuntime.controller(context).state.value)
+                        }
+                        Log.i(FakeSessionRuntime.TAG, "R2_SWITCH_TOKEN mode=$mode hasToken=${ts.loadToken().isNotBlank()} (value not logged)")
+                    }
+                    "set_raw_daily_stats" -> {
+                        val raw = intent.getStringExtra("rawJson")
+                        FakeSessionRuntime.rawDailyStatsJson = if (raw.isNullOrBlank() || raw == "null") null else raw
+                        FakeSessionRuntime.lastDailyStatsParserTrace = ""
+                        val scenario = intent.getStringExtra("pointsScenario") ?: FakeSessionRuntime.pointsScenario
+                        wireFakePointsScenario(scenario)
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        act?.runOnUiThread {
+                            val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
+                            val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                            router.topScreen?.onShown()
+                        }
+                        Log.i(FakeSessionRuntime.TAG, "RAW_DAILY_SET hasRaw=${FakeSessionRuntime.rawDailyStatsJson != null} scenario=$scenario")
+                    }
+                    "set_is_captcha_delay" -> {
+                        FakeSessionRuntime.isCaptchaDelayMs = intent.getLongExtra("delayMs", 150L)
+                        Log.i(FakeSessionRuntime.TAG, "CAPTCHA_DELAY_SET ms=${FakeSessionRuntime.isCaptchaDelayMs}")
+                    }
+                    "a3_listener_diag" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        val repo = PointsRepository.getInstance(context) { TokenStore(context).loadToken() }
+                        val lf = PointsRepository::class.java.getDeclaredField("listeners").apply { isAccessible = true }
+                        val lockObj = lf.get(repo)!!
+                        val listeners = synchronized(lockObj) { (lf.get(repo) as MutableList<*>).toList() }
+                        val listenerStates = listeners.map { l ->
+                            val outer = l?.let { fn -> runCatching { fn.javaClass.getDeclaredField("this$0").apply { isAccessible = true }.get(fn) }.getOrNull() }
+                            if (outer == null) {
+                                "fn(noOuter)"
+                            } else {
+                                val disp = runCatching { outer.javaClass.getDeclaredField("disposed").apply { isAccessible = true }.getBoolean(outer) }.getOrNull()
+                                val rootV = runCatching { outer.javaClass.getMethod("getRootView").invoke(outer) as? android.view.View }.getOrNull()
+                                "${outer.javaClass.simpleName}#${System.identityHashCode(outer)}(disposed=$disp,attached=${rootV?.isAttachedToWindow})"
+                            }
+                        }.joinToString(",")
+                        val routerField = act?.javaClass?.getDeclaredField("router")?.apply { isAccessible = true }
+                        val router = routerField?.get(act) as? com.lite.shower.ui.nav.ScreenRouter
+                        val screensDesc = router?.let { r ->
+                            val stackField = r.javaClass.getDeclaredField("stack").apply { isAccessible = true }
+                            val entries = stackField.get(r) as List<*>
+                            entries.joinToString(",") { e ->
+                                val sf = e!!.javaClass.getDeclaredField("screen").apply { isAccessible = true }
+                                val screenObj = sf.get(e)
+                                val s = screenObj.javaClass.getMethod("getRootView").invoke(screenObj) as android.view.View
+                                val dispField = runCatching { screenObj.javaClass.getDeclaredField("disposed") }.getOrNull()
+                                val disp = try { dispField?.apply { isAccessible = true }?.getBoolean(screenObj) } catch (_: Exception) { null }
+                                "${s.javaClass.simpleName}(attached=${s.isAttachedToWindow},disposed=$disp,hash=${System.identityHashCode(s)})"
+                            }
+                        } ?: "no_router"
+                        Log.i(
+                            FakeSessionRuntime.TAG,
+                            "A3_DIAG actHash=${act?.let { System.identityHashCode(it) }} listeners=${listeners.size} " +
+                                "depth=${router?.depth} tags=${router?.tags} screens=$screensDesc listenerStates=[$listenerStates]"
+                        )
+                    }
+                    "test_router_dispose_all" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        act?.runOnUiThread {
+                            val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
+                            val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
+                            val beforeTags = router.tags.toList()
+                            val beforeDepth = router.depth
+                            val beforeBase = router.baseRoute
+                            router.disposeAll()
+                            Log.i(
+                                FakeSessionRuntime.TAG,
+                                "DISPOSE_ALL_CHECK beforeDepth=$beforeDepth afterDepth=${router.depth} " +
+                                    "beforeBase=$beforeBase afterBase=${router.baseRoute} tagsSame=${beforeTags == router.tags} tags=${router.tags}"
+                            )
+                        }
+                    }
+                    "b4_concurrent_projection" -> {
+                        val repo = PointsRepository.getInstance(context) { TokenStore(context).loadToken() }
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            val fullJob = launch { repo.refresh(includeDailyStats = true) }
+                            kotlinx.coroutines.delay(400L)
+                            val baseJob = launch { repo.refresh(includeDailyStats = false) }
+                            fullJob.join()
+                            baseJob.join()
+                            val s = repo.snapshot
+                            Log.i(
+                                FakeSessionRuntime.TAG,
+                                "B4_PROJ_RESULT earned=${s.dailyEarned} unearned=${s.dailyUnearned} " +
+                                    "statsFailed=${s.dailyStatsFailed} points=${s.pointsText} signedToday=${s.signedToday}"
+                            )
+                        }
+                    }
+                    "open_d2_fake" -> {
+                        val controller = SessionRuntime.controller(context)
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            if (act != null) {
+                                val mfField = act.javaClass.getDeclaredField("manualFlowActive").apply { isAccessible = true }
+                                mfField.setBoolean(act, true)
+                            }
+                            val ok = controller.startPrecheck(FakeSessionRuntime.DEMO_SN, com.lite.shower.session.FlowMode.NORMAL_START, attachLocation = true)
+                            var waited = 0
+                            while (waited < 40 && controller.state.value.stage == com.lite.shower.session.SessionStage.PRECHECKING) {
+                                kotlinx.coroutines.delay(100L)
+                                waited++
+                            }
+                            val r2 = controller.confirmPrecheckAndOpenD2()
+                            Log.i(FakeSessionRuntime.TAG, "OPEN_D2_FAKE startPre=$ok openD2=$r2 stage=${controller.state.value.stage}")
+                        }
+                    }
                     "set_order_scenario" -> {
                         val os = intent.getStringExtra("orderScenario") ?: "normal"
                         FakeSessionRuntime.orderScenario = os

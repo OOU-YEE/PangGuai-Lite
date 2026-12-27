@@ -154,6 +154,7 @@ class HomeTileView(context: Context) : LinearLayout(context) {
         pillMode = false
         bottomText = text
         bottomSlot.removeAllViews()
+        linkView.visibility = View.VISIBLE
         linkView.text = text
         bottomSlot.addView(linkView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
         applyPalette(ThemeManager.current)
@@ -165,6 +166,7 @@ class HomeTileView(context: Context) : LinearLayout(context) {
         bottomTone = tone
         bottomText = text
         bottomSlot.removeAllViews()
+        statusPill.visibility = View.VISIBLE
         statusPill.setStatus(tone, text)
         statusPill.minimumHeight = context.dp(DesignTokens.HOME_TILE_BOTTOM_MIN_HEIGHT)
         bottomSlot.addView(statusPill, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))

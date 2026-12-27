@@ -140,6 +140,13 @@ class ScreenRouter(private val container: FrameLayout) {
         onStackChanged?.invoke()
     }
 
+    fun disposeAll() {
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Screen, Boolean>())
+        stack.forEach { entry ->
+            if (seen.add(entry.screen)) entry.screen.onDispose()
+        }
+    }
+
     fun resetToBase(route: AppRoute, screen: Screen) {
         while (stack.isNotEmpty()) {
             val entry = stack.removeAt(stack.lastIndex)
