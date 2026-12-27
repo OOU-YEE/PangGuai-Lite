@@ -1,38 +1,68 @@
-# PangGuai-Lite（胖乖淋浴轻量客户端研究）
+# PangGuai-Lite · 月半Lite
 
-针对胖乖生活（`com.qiekj.user`）淋浴业务流程的静态分析与独立轻量客户端验证项目。
+> 校园淋浴「胖乖生活」的独立轻量 Android 客户端 —— 只做一条主链路：扫码加设备 → 一键开热水 → 远程结束 → 账单与积分。
+>
+> **研究性质项目**：基于对原 App 业务流程的静态分析独立实现，仅用于学习研究与**本人账号、本人现场设备**的正常用户流程验证。请遵守服务条款与适用法律。本项目与原运营方无关联。
 
-> 仅用于学习研究与本人账号、本人现场设备的正常用户业务流程验证。请遵守服务条款与适用法律。
+## 为什么做这个
+
+原 App 功能繁多、启动链路冗长。月半Lite 把「洗澡」这件事压缩成最短路径：打开 App 就是当前设备与一个「开始热水」按钮，全程无广告、无信息流、无多余页面。同时把付费与结束的关键信息（完整设备 SN、SKU、现场坐标、免密扣费说明）在确认弹窗里**完整透明地**展示，不做任何模糊承诺。
+
+## 功能一览
+
+| 模块 | 说明 |
+| --- | --- |
+| 首页 | 当前默认设备（服务端真实设备名）、状态胶囊、统一积分卡、底部「切换设备 / 开始热水」控制栏 |
+| 设备管理 | 扫码 / 手输 SN 添加、多设备切换与持久化、设备详情与只读手动检测 |
+| 启动链 | 自动预检（设备状态 + 现场定位）→ D2 付费确认（完整 SN / SKU / 5 位小数坐标 / `method=15` 免密说明）→ 下单出水确认 |
+| 运行与结束 | 本地累计计时、合并控制栏砖红「结束热水」**全程可点永不置灰**、物理结束键兜底提示、远程结束确认 D4 |
+| 异常兜底 | 启动失败页保留服务端原文与处理指引；紧急扫码停水分支（识别设备后直达远程结束，不经启动确认） |
+| 订单 | 使用记录列表（分页 / 附加单合并去重）与订单详情，严格只读 |
+| 积分 | 积分中心、每日签到（含滑块验证）、自动签到开关、D2 可选积分抵扣行（默认关闭、实际以结算为准） |
+| 外观 | 浅色暖石 / 暗色墨玉双主题，Palette 整体切换，全部页面共用一套设计 Token 与公共组件 |
+
+## 技术要点
+
+- **纯代码 Kotlin View**：无 XML 布局、无 Jetpack Compose；单 Activity + 自研 `ScreenRouter` 页面栈（260ms 滑入/滑出转场）
+- **设计系统单一数据源**：颜色 / 圆角 / 尺寸 / 字号集中在 `DesignTokens` + `ThemePalette`，业务页面零硬编码样式；公共组件（按钮 / 卡片 / 弹窗外壳 / 控制栏 / 积分组件）先行，页面只做组合
+- **网络**：OkHttp 共享客户端，读路径白名单 + 写路径精确审批，Token 经 Android KeyStore 加密持久化、不回显明文
+- **本地计时**：`SystemClock.elapsedRealtime()` 基准，跨页面 / 进程恢复重算，不依赖服务端字段
+- **工程纪律**：关键文件 SHA-256 冻结基线、每轮 clean 五连门禁（stop / clean / assemble / lint / test）、JVM 单测 **129 项**、每轮变更附模拟器走查截图 + XML 证据与真机实证记录（见 `docs/`）
+
+## 构建
+
+前置（本机路径示例）：Android Studio 自带 JBR、Android SDK、Gradle 9.6。
+
+```powershell
+# 构建 debug APK
+$env:JAVA_HOME = 'D:\Android\android-studio\jbr'
+& 'D:\Android\gradle-9.6.0\bin\gradle.bat' -p android-app assembleDebug
+
+# 安装到已开启 USB 调试的手机
+adb install -r android-app\app\build\outputs\apk\debug\app-debug.apk
+
+# 单测
+& 'D:\Android\gradle-9.6.0\bin\gradle.bat' -p android-app testDebugUnitTest
+```
+
+> **签名常量**：请求签名所需的两个常量由 `build.gradle.kts` 编译时从本地 `local-artifacts/`（不入库）读取注入 `BuildConfig`，源码不含明文密钥。缺该目录时构建会失败——这是有意设计，克隆者需自行完成合规的静态分析获取。
 
 ## 目录结构
 
-| 目录/文件 | 说明 | 是否入库 |
-| --- | --- | --- |
-| `analysis/shower-startup-flow.md` | 扫码至淋浴启动完整调用链静态分析报告 + 真机实测修正记录 | 是 |
-| `android-app/` | 独立 Android 轻量客户端源码（Kotlin + OkHttp + CameraX + MLKit） | 是 |
-| `tools/` | 早期 Node.js 只读预检 / 受控淋浴启动验证脚本 | 是 |
-| `local-artifacts/` | 原 APK 样本（`base.apk`）、JADX 工具、反编译产物（`decompiled/`）、临时诊断文件 | 否（`.gitignore`） |
+| 路径 | 说明 |
+| --- | --- |
+| `android-app/` | 客户端源码（main 纯生产代码；debug 源集含模拟器走查用 fake 网关，不进 release） |
+| `docs/` | 设计系统对照表、各阶段交接单 / 施工报告 / 复审结论、走查证据（截图 + XML + 门禁日志） |
+| `analysis/` | 原 App 扫码至淋浴启动调用链静态分析报告 |
+| `tools/` | 早期 Node.js 只读预检脚本 |
+| `local-artifacts/` | 原 APK 样本与反编译产物（`.gitignore` 不入库） |
 
-## 轻量客户端构建
+## 验证状态
 
-前置环境（全部在 D 盘，不影响系统默认 Java）：
-- Android Studio 本体：`D:\Android\android-studio`（自带 JDK `jbr`）
-- Android SDK：`D:\Android\Sdk`（含 `platforms\android-37.0`、`build-tools\36.0.0`、`platform-tools`）
-- Gradle：`D:\Android\gradle-9.6.0`（由构建脚本自动下载）
+- 主链路（登录 → 加设备 → 预检 → 确认启动 → 出水 → 远程结束 → 订单 → 签到）已在真机实证
+- 积分抵扣真实扣款、紧急停水分支：模拟器验证通过，真机验证前列为实验功能
+- 已知限制与排查队列见各阶段报告（`docs/android-phase5-*.md`）
 
-构建并安装到已开启 USB 调试的 Android 手机：
+## 免责声明
 
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File ".\android-app\build-local.ps1" -Task "assembleDebug"
-& 'D:\Android\Sdk\platform-tools\adb.exe' install -r '.\android-app\app\build\outputs\apk\debug\app-debug.apk'
-```
-
-### 签名常量说明
-应用请求签名所需的两个常量（通用 `appSecret` 与 `LOCATION_SECRET`）由 `android-app/app/build.gradle.kts` 在编译时从本地反编译文件 `local-artifacts/decompiled/clean-src/com/qiekj/user/http/interceptor/HeadInterceptor.java` 读取并注入 `BuildConfig`，源码中不硬编码明文密钥。
-
-## 已实测验证的链路要点
-- 签名：`SHA256(appSecret=...&channel=android_app&timestamp=...&token=...&version=1.152.0&<path>)`，表单末尾附 `token=`，Header 带 `Authorization`。
-- 解锁额外带 `orderRiskSign` / `orderRiskTimestamp` 与 Header `imei/categoryCode/lat/lng`。
-- **关键前置**：必须先 `POST /payChannelRoute/addUserAfterPayChannel`（`method=15` 支付宝免密）返回 `code=0`，否则 `goods/shower/unlock` 返回 `code=-1 下单异常`。
-- 启动后 `machine/msg/sync`（1s × 15 次，`state=OK` 或 `code=05` 判成功）→ `goods/shower/sync`（1.5s，`status=3/5` 结束、`6` 异常）。
-- 远程结束：`shower/goods/remoteEnd`；免密渠道下服务端自动结算扣费。
+本项目为个人学习研究产物，不提供任何服务承诺。使用者应确保仅操作本人账号与本人有权使用的现场设备，自行承担使用风险；请勿用于任何违反服务条款或法律的用途。
