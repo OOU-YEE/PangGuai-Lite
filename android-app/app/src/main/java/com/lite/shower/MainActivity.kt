@@ -253,6 +253,7 @@ class MainActivity : AppCompatActivity() {
             router.topScreen?.render(current)
             renderChrome(current)
         }
+        router.onChromeChanged = { renderChrome(controller.state.value) }
         wireControlBar()
 
         if (shouldRunColdStartRecovery(savedInstanceState)) {
@@ -304,7 +305,12 @@ class MainActivity : AppCompatActivity() {
             controller.retryLocation()
         }
         if (::router.isInitialized) {
-            router.topScreen?.let { top -> if (router.depth > 1) top.onShown() }
+            router.topScreen?.let { top ->
+                if (router.depth > 1) {
+                    top.onShown()
+                    top.onRefresh()
+                }
+            }
             renderState(state)
         }
     }
@@ -997,12 +1003,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun finishFlowToTag(tag: String) {
-        if (!router.finishFlowToTag(tag) && router.topTag != tag) {
-            router.clearToBase()
+        if (router.finishFlowToTag(tag)) return
+        if (router.topTag != tag) {
+            router.clearToBase(notifyStackChanged = false)
         }
-        val top = router.topScreen
-        top?.onShown()
-        top?.render(controller.state.value)
+        val top = router.topScreen ?: return
+        top.onShown()
+        top.onRefresh()
+        top.render(controller.state.value)
         renderChrome(controller.state.value)
     }
 
@@ -1188,7 +1196,10 @@ class MainActivity : AppCompatActivity() {
                     }.getOrDefault(false)
                     if (ok) {
                         if (router.baseRoute == AppRoute.HOME && router.depth == 1) {
-                            (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
+                            (screenCache[AppRoute.HOME] as? HomeScreen)?.let { home ->
+                                home.onShown()
+                                home.onRefresh()
+                            }
                         }
                     }
                     return@launch

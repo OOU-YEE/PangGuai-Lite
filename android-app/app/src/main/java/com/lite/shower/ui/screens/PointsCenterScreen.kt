@@ -54,6 +54,9 @@ class PointsCenterScreen(
         disposed = false
         initialRefreshStarted = true
         repository.addListener(repoListener)
+    }
+
+    override fun onRefresh() {
         refresh(force = true)
     }
 
@@ -161,7 +164,7 @@ class PointsCenterScreen(
             group.addView(
                 row,
                 LinearLayout.LayoutParams(
-                    context.dp(DesignTokens.POINTS_DETAIL_WIDTH),
+                    LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             )

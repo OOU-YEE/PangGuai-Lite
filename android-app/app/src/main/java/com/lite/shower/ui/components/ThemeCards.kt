@@ -59,6 +59,11 @@ class ThemeLivePreviewView(
     private val previewP: ThemePalette = previewPalette
     val boundPalette: ThemePalette get() = previewP
     val previewRootColor: Int get() = previewP.pageBg
+    private val topBarBar: View
+    private val cardBox: FrameLayout
+    private val hintText: AppCompatTextView
+    private val bottomLeftPill: View
+    private val bottomRightPill: View
 
     init {
         val w = context.dp(DesignTokens.THEME_LIVE_WIDTH)
@@ -79,10 +84,10 @@ class ThemeLivePreviewView(
         val bottomTop = if (compactThumb) 138 else 162
         val bottomH = if (compactThumb) 20 else 24
 
-        val topBarBar = View(context).apply { background = solidBar(previewP.surface, 6f) }
+        topBarBar = View(context).apply { background = solidBar(previewP.surface, 6f) }
         addView(topBarBar, LayoutParams(context.dp(143), context.dp(topBarH)).apply { leftMargin = context.dp(12); topMargin = context.dp(10) })
 
-        val cardBox = FrameLayout(context).apply { background = solidBar(previewP.surface, 14f) }
+        cardBox = FrameLayout(context).apply { background = solidBar(previewP.surface, 14f) }
         val cardLine1 = View(context).apply { background = solidBar(previewP.textPrimary, 4f) }
         val cardLine2 = View(context).apply { background = solidBar(previewP.textMuted, 3f) }
         val cardPill = View(context).apply {
@@ -93,7 +98,7 @@ class ThemeLivePreviewView(
         cardBox.addView(cardPill, LayoutParams(context.dp(8), context.dp(8)).apply { rightMargin = context.dp(12); topMargin = context.dp(18); gravity = Gravity.TOP or Gravity.END })
         addView(cardBox, LayoutParams(context.dp(143), context.dp(cardH)).apply { leftMargin = context.dp(12); topMargin = context.dp(cardTop) })
 
-        val hintText = AppCompatTextView(context).apply {
+        hintText = AppCompatTextView(context).apply {
             text = "自动检查设备与定位"
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, DesignTokens.TEXT_SIZE_CAPTION)
             maxLines = 1
@@ -103,10 +108,36 @@ class ThemeLivePreviewView(
         }
         addView(hintText, LayoutParams(context.dp(143), context.dp(20)).apply { leftMargin = context.dp(12); topMargin = context.dp(hintTop) })
 
-        val bottomLeftPill = View(context).apply { background = solidBar(previewP.surfaceSubtle, 12f) }
-        val bottomRightPill = View(context).apply { background = solidBar(previewP.controlTrack, 12f) }
+        bottomLeftPill = View(context).apply { background = solidBar(previewP.surfaceSubtle, 12f) }
+        bottomRightPill = View(context).apply { background = solidBar(previewP.controlTrack, 12f) }
         addView(bottomLeftPill, LayoutParams(context.dp(38), context.dp(bottomH)).apply { leftMargin = context.dp(12); topMargin = context.dp(bottomTop) })
         addView(bottomRightPill, LayoutParams(context.dp(99), context.dp(bottomH)).apply { leftMargin = context.dp(56); topMargin = context.dp(bottomTop) })
+        applyResponsiveWidth(w)
+    }
+
+    private fun applyResponsiveWidth(widthPx: Int) {
+        val inset = context.dp(12)
+        val innerW = (widthPx - 2 * inset).coerceAtLeast(0)
+        (topBarBar.layoutParams as LayoutParams).width = innerW
+        (cardBox.layoutParams as LayoutParams).width = innerW
+        (hintText.layoutParams as LayoutParams).width = innerW
+        (bottomRightPill.layoutParams as LayoutParams).width = (widthPx - context.dp(56) - inset).coerceAtLeast(0)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val specMode = MeasureSpec.getMode(widthMeasureSpec)
+        val specSize = MeasureSpec.getSize(widthMeasureSpec)
+        val availablePx = if (specMode == MeasureSpec.UNSPECIFIED) 0 else specSize
+        val targetW = AdaptiveWidthLogic.targetWidthPx(
+            desiredDp = DesignTokens.THEME_LIVE_WIDTH,
+            availablePx = availablePx,
+            density = resources.displayMetrics.density
+        )
+        applyResponsiveWidth(targetW)
+        super.onMeasure(
+            MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY),
+            heightMeasureSpec
+        )
     }
 
     private fun solidBar(color: Int, radiusDp: Float): GradientDrawable =
@@ -135,8 +166,8 @@ class ThemePreviewCard(context: Context, private val cardPreviewPalette: ThemePa
     init {
         val w = context.dp(DesignTokens.THEME_CARD_WIDTH)
         val h = context.dp(DesignTokens.THEME_CARD_HEIGHT)
-        layoutParams = MarginLayoutParams(w, h)
-        minimumWidth = w
+        layoutParams = MarginLayoutParams(LayoutParams.MATCH_PARENT, h)
+        minimumWidth = 0
         minimumHeight = h
         isClickable = true
         isFocusable = true
@@ -148,7 +179,8 @@ class ThemePreviewCard(context: Context, private val cardPreviewPalette: ThemePa
         labelIcon = TintedVectorImageView(
             context,
             if (cardPreviewPalette.id == ThemeManager.INK_DARK_ID) BasicIconType.MOON else BasicIconType.SUN
-        ).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER }
+        ).apply { setGlyphScaleType(android.widget.ImageView.ScaleType.FIT_CENTER) }
+        checkIcon.setGlyphScaleType(android.widget.ImageView.ScaleType.FIT_CENTER)
         labelRow.orientation = LinearLayout.HORIZONTAL
         labelRow.gravity = Gravity.CENTER
         val iconPx = context.dp(DesignTokens.THEME_CARD_LABEL_ICON_SIZE)
@@ -214,12 +246,23 @@ class ThemePreviewCard(context: Context, private val cardPreviewPalette: ThemePa
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        val minW = context.dp(DesignTokens.THEME_CARD_WIDTH)
+        val specMode = MeasureSpec.getMode(widthMeasureSpec)
+        val specSize = MeasureSpec.getSize(widthMeasureSpec)
+        val availablePx = if (specMode == MeasureSpec.UNSPECIFIED) 0 else specSize
+        val targetW = AdaptiveWidthLogic.targetWidthPx(
+            desiredDp = DesignTokens.THEME_CARD_WIDTH,
+            availablePx = availablePx,
+            density = resources.displayMetrics.density
+        )
+        (thumbFrame.layoutParams as LayoutParams).width = targetW
+        (labelRow.layoutParams as LayoutParams).width = targetW
+        super.onMeasure(
+            MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY),
+            heightMeasureSpec
+        )
         val minH = context.dp(DesignTokens.THEME_CARD_HEIGHT)
         val labelH = labelRow.measuredHeight
         val neededH = (context.dp(DesignTokens.THEME_CARD_LABEL_TOP - 8) + labelH + context.dp(8)).coerceAtLeast(minH)
-        val targetW = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(minW) else minW
         setMeasuredDimension(targetW, maxOf(minH, neededH, measuredHeight))
     }
 }

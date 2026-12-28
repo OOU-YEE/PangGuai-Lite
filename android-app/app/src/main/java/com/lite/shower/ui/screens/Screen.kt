@@ -9,7 +9,10 @@ import com.lite.shower.session.SessionState
 interface Screen {
     val rootView: View
     fun render(state: SessionState) {}
+    /** 轻量恢复：仅复位 disposed、挂 listener/ticker 等，不做网络、解密或重建。 */
     fun onShown() {}
+    /** 重活刷新：网络/解密/重建；普通展示立即执行，滑动返回后延后到首帧之后。 */
+    fun onRefresh() {}
     fun onBack(): Boolean = false
     fun onDispose() {}
 }

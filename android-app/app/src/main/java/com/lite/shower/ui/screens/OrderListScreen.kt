@@ -50,8 +50,10 @@ class OrderListScreen(
     private var requestGeneration: Int = 0
 
     override fun onShown() {
-        val wasDisposed = disposed
         disposed = false
+    }
+
+    override fun onRefresh() {
         val token = tokenProvider().trim()
         if (token != lastTokenLoaded) {
             started = false

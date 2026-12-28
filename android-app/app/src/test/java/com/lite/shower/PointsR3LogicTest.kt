@@ -1,9 +1,18 @@
 package com.lite.shower
 
+import com.lite.shower.data.DailyStatsData
+import com.lite.shower.data.PointsDataSource
+import com.lite.shower.data.PointsFetch
+import com.lite.shower.data.PointsRepository
 import com.lite.shower.data.QiekjPointsDataSource
+import com.lite.shower.data.SignInActivityInfo
+import com.lite.shower.data.SignInOutcome
+import com.lite.shower.data.UserBalanceData
 import com.lite.shower.ui.screens.PointsLogic
 import com.lite.shower.ui.screens.PointsSnapshot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -93,6 +102,46 @@ class PointsR3LogicTest {
         assertFalse(repo.snapshot.dailyStatsLoading)
         assertFalse(repo.snapshot.dailyStatsFailed)
         assertEquals(4, repo.snapshot.dailyEarned)
+    }
+
+    @Test
+    fun emptyTokenRefreshEarlyReturnClearsDailyStatsLoading() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var currentToken = "TOK_UNIT"
+        val source = object : PointsDataSource {
+            override suspend fun userBalance(token: String) =
+                PointsFetch(true, UserBalanceData("16", "0.04", "12"))
+            override suspend fun todaySignIn(token: String) = PointsFetch(true, true)
+            override suspend fun signInActivity(token: String) =
+                PointsFetch(true, SignInActivityInfo("ACT1", 2))
+            override suspend fun doSignIn(token: String, activityId: String) =
+                PointsFetch(true, SignInOutcome("12", "4"))
+            override suspend fun dailStatistics(token: String): PointsFetch<DailyStatsData> {
+                gate.await()
+                return PointsFetch(true, DailyStatsData(4, 20))
+            }
+            override suspend fun isCaptchaRequired(token: String) = PointsFetch(true, false)
+            override suspend fun limitRule(token: String) = error("unused")
+            override suspend fun checkUserIsRisk(token: String) = PointsFetch(true, false)
+        }
+        val repo = PointsRepository(sourceProvider = { source }, tokenProvider = { currentToken })
+        val inFlight = async { repo.refresh(includeDailyStats = true) }
+        var waited = 0
+        while (!repo.snapshot.dailyStatsLoading && waited < 100) {
+            delay(10)
+            waited += 10
+        }
+        assertTrue(repo.snapshot.dailyStatsLoading)
+
+        currentToken = ""
+        val early = repo.refresh(includeDailyStats = true)
+        assertFalse(early.loggedIn)
+        assertFalse(early.dailyStatsLoading)
+        assertFalse(repo.snapshot.dailyStatsLoading)
+
+        gate.complete(Unit)
+        inFlight.await()
+        assertFalse(repo.snapshot.dailyStatsLoading)
     }
 
     @Test

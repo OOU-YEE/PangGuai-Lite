@@ -48,6 +48,9 @@ class OrderDetailScreen(
 
     override fun onShown() {
         disposed = false
+    }
+
+    override fun onRefresh() {
         if (!started) {
             started = true
             loadDetail()

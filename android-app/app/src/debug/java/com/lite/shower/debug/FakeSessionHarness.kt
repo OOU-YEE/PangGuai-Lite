@@ -807,6 +807,7 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                             val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
                             val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
                             router.topScreen?.onShown()
+                            router.topScreen?.onRefresh()
                             router.topScreen?.render(SessionRuntime.controller(context).state.value)
                         }
                         Log.i(
@@ -881,10 +882,12 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                             val cache = cacheField.get(act) as Map<*, *>
                             (cache.values.firstOrNull { it is com.lite.shower.ui.screens.HomeScreen } as? com.lite.shower.ui.screens.HomeScreen)?.let {
                                 it.onShown()
+                                it.onRefresh()
                                 it.render(SessionRuntime.controller(context).state.value)
                             }
                             router.topScreen?.let { top ->
                                 top.onShown()
+                                top.onRefresh()
                                 top.render(SessionRuntime.controller(context).state.value)
                             }
                             val m = act.javaClass.getDeclaredMethod("renderChrome", com.lite.shower.session.SessionState::class.java).apply { isAccessible = true }
@@ -904,6 +907,7 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                                 val routerField = act.javaClass.getDeclaredField("router").apply { isAccessible = true }
                                 val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
                                 router.topScreen?.onShown()
+                                router.topScreen?.onRefresh()
                             }
                         }
                         Log.i(FakeSessionRuntime.TAG, "RAW_DAILY_SET hasRaw=${FakeSessionRuntime.rawDailyStatsJson != null} scenario=$scenario")
@@ -1014,7 +1018,10 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                             val router = routerField.get(act) as com.lite.shower.ui.nav.ScreenRouter
                             router.topScreen?.let { top ->
                                 if (top is com.lite.shower.ui.screens.OrderListScreen) top.loadFirstPage()
-                                else top.onShown()
+                                else {
+                                    top.onShown()
+                                    top.onRefresh()
+                                }
                             }
                         }
                         Log.i(FakeSessionRuntime.TAG, "ORDER_SCENARIO_SET scenario=$os")

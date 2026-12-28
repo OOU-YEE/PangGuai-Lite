@@ -10,6 +10,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.widget.TextViewCompat
@@ -53,6 +54,7 @@ class OrderListRowView(context: Context) : LinearLayout(context) {
             setColor(ThemeManager.current.surfaceSubtle)
         }
         val icon = RowIcons.create(context, BasicIconType.DROPLET)
+        icon.setGlyphScaleType(ImageView.ScaleType.FIT_CENTER)
         icon.setTintOverride(ThemeManager.current.textBody)
         val glyphSize = context.dp(DesignTokens.ORDER_ROW_ICON_CIRCLE_SIZE * 0.625f)
         iconCircle.addView(icon, FrameLayout.LayoutParams(glyphSize, glyphSize, Gravity.CENTER))

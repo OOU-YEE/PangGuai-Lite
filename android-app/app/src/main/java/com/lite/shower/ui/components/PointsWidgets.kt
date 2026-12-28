@@ -88,7 +88,7 @@ class PointsCardView(context: Context) : LinearLayout(context) {
         val padV = context.dp(DesignTokens.POINTS_CARD_PADDING_V)
         setPadding(padH, padV, padH, padV)
         minimumHeight = context.dp(DesignTokens.POINTS_CARD_MIN_HEIGHT)
-        layoutParams = MarginLayoutParams(context.dp(DesignTokens.POINTS_CARD_WIDTH), LayoutParams.WRAP_CONTENT)
+        layoutParams = MarginLayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
         val eyebrow = makeText(context, DesignTokens.TEXT_SIZE_CAPTION, DesignTokens.LINE_HEIGHT_CAPTION).apply {
             text = "我的积分"
@@ -236,13 +236,20 @@ class PointsCardView(context: Context) : LinearLayout(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val targetW = context.dp(DesignTokens.POINTS_CARD_WIDTH)
+        val specMode = View.MeasureSpec.getMode(widthMeasureSpec)
+        val specSize = View.MeasureSpec.getSize(widthMeasureSpec)
+        val availablePx = if (specMode == View.MeasureSpec.UNSPECIFIED) 0 else specSize
+        val targetW = AdaptiveWidthLogic.targetWidthPx(
+            desiredDp = DesignTokens.POINTS_CARD_WIDTH,
+            availablePx = availablePx,
+            density = resources.displayMetrics.density
+        )
         super.onMeasure(
             View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val minH = context.dp(DesignTokens.POINTS_CARD_MIN_HEIGHT)
-        if (measuredHeight < minH) setMeasuredDimension(targetW, minH)
+        setMeasuredDimension(targetW, measuredHeight.coerceAtLeast(minH))
     }
 }
 
@@ -265,7 +272,7 @@ class PointsDetailRowView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         minimumHeight = context.dp(DesignTokens.POINTS_DETAIL_ROW_HEIGHT)
-        layoutParams = MarginLayoutParams(context.dp(DesignTokens.POINTS_DETAIL_WIDTH), LayoutParams.WRAP_CONTENT)
+        layoutParams = MarginLayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
         contentRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -336,13 +343,20 @@ class PointsDetailRowView(context: Context) : LinearLayout(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val targetW = context.dp(DesignTokens.POINTS_DETAIL_WIDTH)
+        val specMode = View.MeasureSpec.getMode(widthMeasureSpec)
+        val specSize = View.MeasureSpec.getSize(widthMeasureSpec)
+        val availablePx = if (specMode == View.MeasureSpec.UNSPECIFIED) 0 else specSize
+        val targetW = AdaptiveWidthLogic.targetWidthPx(
+            desiredDp = DesignTokens.POINTS_DETAIL_WIDTH,
+            availablePx = availablePx,
+            density = resources.displayMetrics.density
+        )
         super.onMeasure(
             View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val minH = context.dp(DesignTokens.POINTS_DETAIL_ROW_HEIGHT)
-        if (measuredHeight < minH) setMeasuredDimension(targetW, minH)
+        setMeasuredDimension(targetW, measuredHeight.coerceAtLeast(minH))
     }
 }
 

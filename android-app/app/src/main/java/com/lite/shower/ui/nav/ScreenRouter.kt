@@ -18,6 +18,8 @@ class ScreenRouter(private val container: FrameLayout) {
 
     private val stack = mutableListOf<Entry>()
     var onStackChanged: (() -> Unit)? = null
+    var onChromeChanged: (() -> Unit)? = null
+    private var revealGeneration: Int = 0
 
     val depth: Int get() = stack.size
     val baseRoute: AppRoute? get() = stack.firstOrNull()?.route
@@ -28,6 +30,7 @@ class ScreenRouter(private val container: FrameLayout) {
 
     fun setBase(route: AppRoute, screen: Screen) {
         if (stack.isEmpty()) {
+            revealGeneration++
             stack.add(Entry(route, BASE_TAG, screen))
             container.addView(screen.rootView, matchParent())
             onStackChanged?.invoke()
@@ -35,6 +38,7 @@ class ScreenRouter(private val container: FrameLayout) {
         }
         val old = stack[0]
         if (old.route == route && old.screen === screen) return
+        revealGeneration++
         stack[0] = Entry(route, BASE_TAG, screen)
         old.screen.onDispose()
         val oldView = old.screen.rootView
@@ -49,6 +53,7 @@ class ScreenRouter(private val container: FrameLayout) {
     }
 
     fun push(route: AppRoute?, screen: Screen, tag: String? = null) {
+        revealGeneration++
         val view = screen.rootView
         val width = if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
         view.animate().cancel()
@@ -74,6 +79,7 @@ class ScreenRouter(private val container: FrameLayout) {
             onStackChanged?.invoke()
             return
         }
+        revealGeneration++
         old.screen.rootView.animate().cancel()
         old.screen.onDispose()
         container.removeView(old.screen.rootView)
@@ -85,10 +91,12 @@ class ScreenRouter(private val container: FrameLayout) {
         stack[index] = Entry(route, tag, screen)
         onStackChanged?.invoke()
         screen.onShown()
+        screen.onRefresh()
     }
 
     fun pop(): Boolean {
         if (stack.size <= 1) return false
+        revealGeneration++
         val entry = stack.removeAt(stack.lastIndex)
         entry.screen.onDispose()
         val view = entry.screen.rootView
@@ -101,14 +109,14 @@ class ScreenRouter(private val container: FrameLayout) {
             .setInterpolator(EASE_OUT_CUBIC)
             .withEndAction { container.removeView(view) }
             .start()
-        stack.lastOrNull()?.screen?.onShown()
-        onStackChanged?.invoke()
+        revealLower(RevealTrigger.BACK_POP)
         return true
     }
 
     fun finishFlowToTag(targetTag: String?): Boolean {
         val index = stack.indexOfLast { it.tag == targetTag }
         if (index < 0 || index >= stack.size - 1) return false
+        revealGeneration++
         val removedViews = mutableListOf<View>()
         while (stack.size - 1 > index) {
             val removed = stack.removeAt(stack.lastIndex)
@@ -126,9 +134,33 @@ class ScreenRouter(private val container: FrameLayout) {
                 .withEndAction { container.removeView(view) }
                 .start()
         }
-        stack.lastOrNull()?.screen?.onShown()
-        onStackChanged?.invoke()
+        revealLower(RevealTrigger.BACK_FINISH_FLOW)
         return true
+    }
+
+    private fun revealLower(trigger: RevealTrigger) {
+        val lower = stack.lastOrNull()?.screen ?: return
+        lower.onShown()
+        val plan = BackTransitionRefreshPolicy.planFor(trigger)
+        if (!plan.deferHeavyRefresh) {
+            lower.onRefresh()
+            onStackChanged?.invoke()
+            return
+        }
+        if (plan.syncChrome) onChromeChanged?.invoke()
+        val gen = ++revealGeneration
+        container.postOnAnimation {
+            container.post {
+                if (!BackTransitionRefreshPolicy.shouldRunDeferredRefresh(
+                        expectedGeneration = gen,
+                        currentGeneration = revealGeneration,
+                        lowerStillTop = stack.lastOrNull()?.screen === lower
+                    )
+                ) return@post
+                lower.onRefresh()
+                onStackChanged?.invoke()
+            }
+        }
     }
 
     private fun blockSlidingTouches(view: View) {
@@ -138,18 +170,20 @@ class ScreenRouter(private val container: FrameLayout) {
         }
     }
 
-    fun clearToBase() {
+    fun clearToBase(notifyStackChanged: Boolean = true) {
         if (stack.size <= 1) return
+        revealGeneration++
         while (stack.size > 1) {
             val entry = stack.removeAt(stack.lastIndex)
             entry.screen.onDispose()
             entry.screen.rootView.animate().cancel()
             container.removeView(entry.screen.rootView)
         }
-        onStackChanged?.invoke()
+        if (notifyStackChanged) onStackChanged?.invoke()
     }
 
     fun disposeAll() {
+        revealGeneration++
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Screen, Boolean>())
         stack.forEach { entry ->
             if (seen.add(entry.screen)) entry.screen.onDispose()
@@ -157,6 +191,7 @@ class ScreenRouter(private val container: FrameLayout) {
     }
 
     fun resetToBase(route: AppRoute, screen: Screen) {
+        revealGeneration++
         while (stack.isNotEmpty()) {
             val entry = stack.removeAt(stack.lastIndex)
             entry.screen.onDispose()
@@ -170,6 +205,7 @@ class ScreenRouter(private val container: FrameLayout) {
         view.alpha = 1f
         container.addView(view, matchParent())
         screen.onShown()
+        screen.onRefresh()
         onStackChanged?.invoke()
     }
 

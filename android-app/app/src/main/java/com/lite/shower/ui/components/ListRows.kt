@@ -96,7 +96,7 @@ open class SettingsRowView(context: Context) : FrameLayout(context) {
     }
 
     private fun createIcon(type: BasicIconType): TintedVectorImageView =
-        RowIcons.create(context, type).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        RowIcons.create(context, type).apply { setGlyphScaleType(ImageView.ScaleType.FIT_CENTER) }
 
     open fun setContent(
         iconType: BasicIconType,

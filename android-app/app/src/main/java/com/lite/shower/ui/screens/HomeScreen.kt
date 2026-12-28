@@ -96,6 +96,9 @@ class HomeScreen(
     override fun onShown() {
         disposed = false
         attachPointsListener()
+    }
+
+    override fun onRefresh() {
         refreshOrders(force = true)
         refreshHomePoints(force = true)
     }

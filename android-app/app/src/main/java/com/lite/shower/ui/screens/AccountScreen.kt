@@ -91,9 +91,12 @@ class AccountScreen(
     }
 
     override fun onShown() {
-        refreshTokenStatus()
         updateCooldownUi(force = true)
         startTicker()
+    }
+
+    override fun onRefresh() {
+        refreshTokenStatus()
     }
 
     override fun onDispose() {

@@ -43,6 +43,13 @@ class TintedVectorImageView(
 ) : androidx.appcompat.widget.AppCompatImageView(context) {
 
     private var tintOverride: Int? = null
+    private var scaleTypeOverride: ImageView.ScaleType? = null
+
+    /** 调用点显式指定缩放方式；未指定时保持默认 CENTER（28dp 与 BrandMark 依赖）。 */
+    fun setGlyphScaleType(type: ImageView.ScaleType?) {
+        scaleTypeOverride = type
+        scaleType = type ?: ImageView.ScaleType.CENTER
+    }
 
     fun setTintOverride(color: Int?) {
         tintOverride = color
@@ -76,11 +83,11 @@ class TintedVectorImageView(
             BasicIconType.STAR -> R.drawable.ic_1b_star
         }
         if (type == BasicIconType.BRAND_MARK_FG) {
-            scaleType = ScaleType.CENTER
+            scaleType = scaleTypeOverride ?: ScaleType.CENTER
             setImageResource(resId)
             return
         }
-        scaleType = ScaleType.CENTER
+        scaleType = scaleTypeOverride ?: ScaleType.CENTER
         setImageDrawable(
             VectorDrawableCompat.create(resources, resId, null)?.apply { setTint(tint) }
         )
@@ -127,7 +134,7 @@ class CircleIconView(
         iconView?.let { removeView(it) }
         val glyphSize = context.dp(boxSizeDp * DesignTokens.CIRCLE_ICON_GLYPH_RATIO)
         val iv = RowIcons.create(context, iconType)
-        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        iv.setGlyphScaleType(ImageView.ScaleType.FIT_CENTER)
         iconView = iv
         symbolView.visibility = GONE
         addView(iv, LayoutParams(glyphSize, glyphSize, Gravity.CENTER))

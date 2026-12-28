@@ -158,11 +158,11 @@ class AppearanceScreen(
         darkCard = inkCard
         cardsRow.addView(
             warmCard,
-            LinearLayout.LayoutParams(context.dp(DesignTokens.THEME_CARD_WIDTH), LinearLayout.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         cardsRow.addView(
             inkCard,
-            LinearLayout.LayoutParams(context.dp(DesignTokens.THEME_CARD_WIDTH), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = context.dp(DesignTokens.THEME_CARD_GAP)
             }
         )
@@ -175,11 +175,11 @@ class AppearanceScreen(
         }
         liveRow.addView(
             ThemeCards.livePreview(context, WarmStonePalette),
-            LinearLayout.LayoutParams(context.dp(DesignTokens.THEME_LIVE_WIDTH), context.dp(DesignTokens.THEME_LIVE_HEIGHT))
+            LinearLayout.LayoutParams(0, context.dp(DesignTokens.THEME_LIVE_HEIGHT), 1f)
         )
         liveRow.addView(
             ThemeCards.livePreview(context, InkDarkPalette),
-            LinearLayout.LayoutParams(context.dp(DesignTokens.THEME_LIVE_WIDTH), context.dp(DesignTokens.THEME_LIVE_HEIGHT)).apply {
+            LinearLayout.LayoutParams(0, context.dp(DesignTokens.THEME_LIVE_HEIGHT), 1f).apply {
                 marginStart = context.dp(DesignTokens.THEME_CARD_GAP)
             }
         )
