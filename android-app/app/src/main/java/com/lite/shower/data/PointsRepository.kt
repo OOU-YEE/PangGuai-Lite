@@ -231,7 +231,7 @@ class PointsRepository(
             instance?.let { return it }
             val app = context.applicationContext
             val safeTokenProvider: () -> String = if (context is android.app.Activity) {
-                { TokenStore(app).loadToken() }
+                { TokenReadCache.load(app, TokenStore(app)) }
             } else {
                 tokenProvider
             }

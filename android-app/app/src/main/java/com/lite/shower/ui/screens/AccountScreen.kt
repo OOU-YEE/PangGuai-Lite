@@ -9,6 +9,7 @@ import android.widget.LinearLayout
 import com.lite.shower.BuildConfig
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.QiekjClient
+import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
 import com.lite.shower.session.SessionRuntime
 import com.lite.shower.session.SessionState
@@ -124,7 +125,7 @@ class AccountScreen(
     }
 
     private fun refreshTokenStatus() {
-        val label = Phase4Logic.accountTokenCardText(tokenStore.loadToken())
+        val label = Phase4Logic.accountTokenCardText(TokenReadCache.load(context, tokenStore))
         if (label != tokenStatusCache) {
             tokenStatusCache = label
             tokenStatusLabel?.text = label
@@ -174,7 +175,7 @@ class AccountScreen(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         val statusLabel = context.uiText(
-            Phase4Logic.accountTokenCardText(tokenStore.loadToken()),
+            Phase4Logic.accountTokenCardText(TokenReadCache.load(context, tokenStore)),
             DesignTokens.TEXT_SIZE_BODY,
             colorSlot = { it.textBody }
         ).apply {

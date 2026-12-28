@@ -8,6 +8,7 @@ import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.PrecheckResult
 import com.lite.shower.data.QiekjClient
 import com.lite.shower.data.SavedDevice
+import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
 import com.lite.shower.session.SessionState
 import com.lite.shower.ui.components.BasicIconType
@@ -299,7 +300,7 @@ class DeviceDetailScreen(
 
     private fun runReadOnlyCheck(dev: SavedDevice) {
         if (checkInFlight) return
-        val token = tokenStore.loadToken().trim()
+        val token = TokenReadCache.load(context, tokenStore).trim()
         if (token.isBlank()) {
             onToast("尚未登录或 Token 为空，请先在登录页完成登录")
             return

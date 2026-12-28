@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.PointsRepository
+import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
 import com.lite.shower.session.ActionResult
 import com.lite.shower.session.FlowMode
@@ -107,7 +108,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var screenContainer: FrameLayout
     private lateinit var router: ScreenRouter
     private val pointsRepository: PointsRepository by lazy {
-        PointsRepository.getInstance(this) { tokenStore.loadToken() }
+        PointsRepository.getInstance(this) { TokenReadCache.load(this, tokenStore) }
     }
     private var autoSignInJob: kotlinx.coroutines.Job? = null
     private lateinit var controlBarHost: ControlBarHost
@@ -200,7 +201,7 @@ class MainActivity : AppCompatActivity() {
         ThemeManager.applySystemBars(this, ThemeManager.current)
         controller = SessionRuntime.controller(this)
         tokenStore = TokenStore(this)
-        hasToken = tokenStore.loadToken().isNotBlank()
+        hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
 
         rootFrame = FrameLayout(this).apply {
             tag = "root_frame"
@@ -289,7 +290,7 @@ class MainActivity : AppCompatActivity() {
         }
         ThemeManager.applySystemBars(this, ThemeManager.current)
         ThemeManager.addOnPaletteChangedListener(paletteListener)
-        hasToken = tokenStore.loadToken().isNotBlank()
+        hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
         controller.onAppForeground()
         if (SessionExitPolicy.shouldRecoverOnForeground(
                 controller.state.value,
@@ -535,7 +536,7 @@ class MainActivity : AppCompatActivity() {
                 onAddDeviceScan = { launchScan(ScanMode.ADD) },
                 onOpenOrders = { openOrderList() }
             ),
-            tokenProvider = { tokenStore.loadToken() },
+            tokenProvider = { TokenReadCache.load(this, tokenStore) },
             scope = lifecycleScope,
             pointsRepository = pointsRepository
         )
@@ -820,7 +821,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hasUsableToken(): Boolean {
-        val present = FixLogic.hasUsableToken(tokenStore.loadToken())
+        val present = FixLogic.hasUsableToken(TokenReadCache.load(this, tokenStore))
         hasToken = present
         return present
     }
@@ -1046,7 +1047,7 @@ class MainActivity : AppCompatActivity() {
         controller = controller,
         scope = lifecycleScope,
         onTokenChanged = {
-            hasToken = tokenStore.loadToken().isNotBlank()
+            hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
             if (router.baseRoute == AppRoute.HOME && router.depth == 1) {
                 (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
             }
@@ -1057,7 +1058,7 @@ class MainActivity : AppCompatActivity() {
         },
         onBack = { finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG) },
         onFlowFinished = {
-            hasToken = tokenStore.loadToken().isNotBlank()
+            hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
             // 登录成功 / 导入 Token 成功统一 finishFlowTo(28)：栈中无 28 时回栈底主页
             finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
         },
@@ -1171,7 +1172,7 @@ class MainActivity : AppCompatActivity() {
             PointsCenterScreen(
                 context = this,
                 repository = pointsRepository,
-                tokenProvider = { tokenStore.loadToken() },
+                tokenProvider = { TokenReadCache.load(this, tokenStore) },
                 scope = lifecycleScope,
                 onBack = { router.pop() },
                 onOpenLogin = { openAccount() }
@@ -1216,7 +1217,7 @@ class MainActivity : AppCompatActivity() {
             TAG_ORDERS,
             OrderListScreen(
                 context = this,
-                tokenProvider = { tokenStore.loadToken() },
+                tokenProvider = { TokenReadCache.load(this, tokenStore) },
                 scope = lifecycleScope,
                 onBack = { router.pop() },
                 onOpenLogin = { openAccount() },
@@ -1236,7 +1237,7 @@ class MainActivity : AppCompatActivity() {
                 context = this,
                 orderId = orderId,
                 orderNo = orderNo,
-                tokenProvider = { tokenStore.loadToken() },
+                tokenProvider = { TokenReadCache.load(this, tokenStore) },
                 scope = lifecycleScope,
                 onBack = { router.pop() }
             )

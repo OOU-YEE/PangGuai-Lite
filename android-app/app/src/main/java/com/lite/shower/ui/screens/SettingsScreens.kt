@@ -7,6 +7,7 @@ import android.widget.LinearLayout
 import com.lite.shower.BuildConfig
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.DeviceStoreThemeBridge
+import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
 import com.lite.shower.data.PointsRepository
 import com.lite.shower.session.SessionState
@@ -50,7 +51,7 @@ class SettingsScreen(
     }
 
     override fun render(state: SessionState) {
-        val savedToken = tokenStore.loadToken()
+        val savedToken = TokenReadCache.load(context, tokenStore)
         val tokenStatus = Phase4Logic.tokenStatusText(savedToken)
         val defaultName = deviceStore.defaultDevice()?.name ?: "未添加设备"
         val themeName = ThemeManager.current.displayName

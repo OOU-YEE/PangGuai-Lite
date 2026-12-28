@@ -10,6 +10,7 @@ import android.provider.Settings
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.DeviceStoreThemeBridge
 import com.lite.shower.data.QiekjClient
+import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
 import kotlinx.coroutines.Dispatchers
 
@@ -27,6 +28,9 @@ object SessionRuntime {
 
     private var sharedClient: QiekjClient? = null
     private var sharedTokenStore: TokenStore? = null
+
+    @Volatile
+    private var appContext: Context? = null
 
     fun deviceStore(context: Context): DeviceStore {
         deviceStoreInstance?.let { return it }
@@ -57,10 +61,11 @@ object SessionRuntime {
                 return existing
             }
             val app = context.applicationContext
+            appContext = app
             val store = deviceStore(app)
             val tokenStore = TokenStore(app)
             val client = QiekjClient()
-            val savedToken = tokenStore.loadToken()
+            val savedToken = TokenReadCache.load(app, tokenStore)
             if (savedToken.isNotBlank()) client.setToken(savedToken)
             sharedClient = client
             sharedTokenStore = tokenStore
@@ -68,7 +73,7 @@ object SessionRuntime {
                 network = QiekjNetworkGateway(client),
                 deviceStore = store,
                 locationTracker = LocationTracker(AndroidLocationGateway(app), elapsedRealtimeProvider = { SystemClock.elapsedRealtime() }),
-                hasTokenProvider = { client.token.isNotBlank() || tokenStore.loadToken().isNotBlank() },
+                hasTokenProvider = { client.token.isNotBlank() || TokenReadCache.load(app, tokenStore).isNotBlank() },
                 elapsedRealtimeProvider = { SystemClock.elapsedRealtime() },
                 wallClockProvider = { System.currentTimeMillis() },
                 bootCountProvider = { readBootCount(app) },
@@ -84,7 +89,8 @@ object SessionRuntime {
     fun syncTokenFromStore() {
         val tokenStore = sharedTokenStore ?: return
         val client = sharedClient ?: return
-        applyStoredToken(tokenStore.loadToken(), client.token, client::setToken)
+        val app = appContext ?: return
+        applyStoredToken(TokenReadCache.load(app, tokenStore), client.token, client::setToken)
     }
 
     private fun readBootCount(context: Context): Long {

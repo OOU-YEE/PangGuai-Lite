@@ -7,6 +7,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.PointsRepository
+import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
 import com.lite.shower.session.ActionResult
 import com.lite.shower.session.SessionStage
@@ -231,9 +232,9 @@ class OverlayHost(
         d2RuleJob?.cancel()
         d2RiskJob?.cancel()
         val tokenStore = TokenStore(activity)
-        val token = tokenStore.loadToken().trim()
+        val token = TokenReadCache.load(activity, tokenStore).trim()
         val scope = (activity as? LifecycleOwner)?.lifecycleScope ?: return
-        val repo = PointsRepository.getInstance(activity) { tokenStore.loadToken() }
+        val repo = PointsRepository.getInstance(activity) { TokenReadCache.load(activity, tokenStore) }
         var integralTotal = 0
         var amountText = "—"
         var minUsage = 0
@@ -295,7 +296,7 @@ class OverlayHost(
             val rule = repo.loadLimitRule()
             val bal = if (rule.ok && (rule.value?.integralTotal ?: 0) > 0) repo.loadUserBalanceOnce() else null
             if (!modal.isShowing() || modal.activeKind != KIND_D2 || d2DeductRow !== row) return@launch
-            if (tokenStore.loadToken().trim() != token) return@launch
+            if (TokenReadCache.load(activity, tokenStore).trim() != token) return@launch
             integralTotal = if (rule.ok) rule.value?.integralTotal ?: 0 else 0
             minUsage = rule.value?.minUsageCount ?: 0
             amountText = bal?.value?.let { PointsLogic.serverApproxAmount(it.integralAmount) } ?: "—"
