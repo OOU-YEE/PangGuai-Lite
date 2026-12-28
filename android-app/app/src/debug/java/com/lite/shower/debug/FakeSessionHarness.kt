@@ -26,11 +26,15 @@ import com.lite.shower.data.SavedDevice
 import com.lite.shower.data.SessionClue
 import com.lite.shower.data.SkuInfo
 import com.lite.shower.data.TokenStore
+import com.lite.shower.data.DownloadOutcome
+import com.lite.shower.data.UpdateCheckResult
+import com.lite.shower.data.UpdateDataSource
 import com.lite.shower.ui.screens.OrderDetailSummary
 import com.lite.shower.ui.screens.OrderItemSummary
 import com.lite.shower.ui.screens.OrderPageResult
 import com.lite.shower.ui.screens.OrderPromotionSummary
 import com.lite.shower.ui.screens.OrderTradeItemSummary
+import com.lite.shower.ui.screens.UpdateLogic
 import com.lite.shower.session.LocationGateway
 import com.lite.shower.session.LocationTracker
 import com.lite.shower.session.RawLocation
@@ -39,9 +43,18 @@ import com.lite.shower.session.ShowerNetworkGateway
 import com.lite.shower.session.ShowerSessionController
 import com.lite.shower.session.ShowerSyncReading
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -292,6 +305,145 @@ private fun wireFakePointsScenario(scenario: String) {
     PointsDataSource.setDebugOverrideForTest(
         if (scenario == "real") null else buildDebugPointsSource(scenario)
     )
+}
+
+private fun wireFakeUpdateScenario(context: Context, scenario: String) {
+    UpdateDataSource.setDebugOverrideForTest(
+        if (scenario == "real") null else FakeUpdateDataSource(context.applicationContext, scenario)
+    )
+}
+
+/**
+ * T11 检查更新 debug 假源：不发起任何真实网络/安装请求。
+ * 场景：update_newer（默认）/ update_fast / update_same / update_fail / update_noapk /
+ * update_baddigest / update_nodigest / update_invaliddigest。
+ */
+class FakeUpdateDataSource(private val context: Context, private val scenario: String) : UpdateDataSource {
+    private val fakeApkUrl =
+        "https://github.com/OOU-YEE/PangGuai-Lite/releases/download/v9.9.9/yueban-lite-9.9.9.apk"
+    private val fakeApkSize = 5120L
+    private val fakeBytes: ByteArray = ByteArray(fakeApkSize.toInt()) { (it % 251).toByte() }
+    private val fakeSha: String =
+        MessageDigest.getInstance("SHA-256").digest(fakeBytes).joinToString("") { String.format(Locale.US, "%02x", it) }
+
+    override suspend fun fetchLatest(): UpdateCheckResult {
+        delay(if (scenario == "update_slow") 3000L else 600L)
+        Log.i(FakeSessionRuntime.TAG, "UPDATE_FAKE_FETCH scenario=$scenario")
+        val html = "https://github.com/OOU-YEE/PangGuai-Lite/releases/tag/v9.9.9"
+        return when (scenario) {
+            "update_fail" -> UpdateCheckResult.Failure(UpdateLogic.UpdateFailureKind.NETWORK, "模拟网络异常")
+            "update_same", "update_slow", "normal" -> UpdateCheckResult.Success(
+                UpdateLogic.ReleaseInfo(
+                    tagName = "v0.1.2",
+                    notes = "- 修复若干问题",
+                    htmlUrl = "https://github.com/OOU-YEE/PangGuai-Lite/releases/tag/v0.1.2",
+                    apkUrl = null,
+                    apkSize = 0L,
+                    apkSha256 = null
+                )
+            )
+            "update_noapk" -> UpdateCheckResult.Success(
+                UpdateLogic.ReleaseInfo("v9.9.9", "无安装包场景", html, null, 0L, null)
+            )
+            "update_baddigest" -> UpdateCheckResult.Success(
+                UpdateLogic.ReleaseInfo(
+                    "v9.9.9",
+                    "## 更新内容\n- 新增应用内检查更新\n- 修复若干问题",
+                    html,
+                    fakeApkUrl,
+                    fakeApkSize,
+                    "0".repeat(64)
+                )
+            )
+            "update_nodigest" -> UpdateCheckResult.Success(
+                UpdateLogic.ReleaseInfo(
+                    "v9.9.9",
+                    "## 更新内容\n- 未提供校验值场景",
+                    html,
+                    fakeApkUrl,
+                    fakeApkSize,
+                    null
+                )
+            )
+            "update_invaliddigest" -> UpdateCheckResult.Success(
+                UpdateLogic.ReleaseInfo(
+                    tagName = "v9.9.9",
+                    notes = "## 更新内容\n- 校验值格式无效场景",
+                    htmlUrl = html,
+                    apkUrl = fakeApkUrl,
+                    apkSize = fakeApkSize,
+                    apkSha256 = null,
+                    digestInvalid = true
+                )
+            )
+            else -> UpdateCheckResult.Success(
+                UpdateLogic.ReleaseInfo(
+                    tagName = "v9.9.9",
+                    notes = "## 更新内容\n- 新增应用内检查更新\n- 优化下载与校验\n- 修复若干问题",
+                    htmlUrl = html,
+                    apkUrl = fakeApkUrl,
+                    apkSize = fakeApkSize,
+                    apkSha256 = fakeSha
+                )
+            )
+        }
+    }
+
+    override suspend fun downloadApk(
+        url: String,
+        expectedSha256: String?,
+        onProgress: (Long, Long) -> Unit
+    ): DownloadOutcome {
+        Log.i(FakeSessionRuntime.TAG, "UPDATE_FAKE_DOWNLOAD_START scenario=$scenario url=$url")
+        val rawTag = UpdateLogic.tagFromDownloadUrl(url) ?: "v9.9.9"
+        val safeTag = UpdateLogic.safeTag(rawTag)
+        val dir = File(context.filesDir, "update").apply { mkdirs() }
+        val target = File(dir, UpdateLogic.apkFileName(safeTag))
+        val part = File(dir, UpdateLogic.partFileName(safeTag, UUID.randomUUID().toString()))
+        UpdateLogic.staleFilesFilter(
+            dir.list()?.toList().orEmpty(),
+            ownPartName = part.name,
+            ownTargetName = target.name
+        ).forEach { stale -> File(dir, stale).delete() }
+        return try {
+            var done = 0
+            FileOutputStream(part).use { out ->
+                while (done < fakeBytes.size) {
+                    delay(if (scenario == "update_fast") 120L else 500L)
+                    val n = minOf(512, fakeBytes.size - done)
+                    out.write(fakeBytes, done, n)
+                    done += n
+                    onProgress(done.toLong(), fakeBytes.size.toLong())
+                    if (done == 512 && scenario != "update_fast") delay(5000L)
+                }
+            }
+            if (!expectedSha256.isNullOrBlank() && !fakeSha.equals(expectedSha256, ignoreCase = true)) {
+                UpdateLogic.deleteOwnPart(dir, part.name)
+                Log.i(FakeSessionRuntime.TAG, "UPDATE_FAKE_DOWNLOAD_MISMATCH expected=$expectedSha256 actual=$fakeSha")
+                DownloadOutcome.Failure(UpdateLogic.DownloadFailureKind.CHECKSUM_MISMATCH, fakeSha)
+            } else {
+                try {
+                    Files.move(
+                        part.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (e: AtomicMoveNotSupportedException) {
+                    Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                Log.i(FakeSessionRuntime.TAG, "UPDATE_FAKE_DOWNLOAD_OK bytes=${fakeBytes.size} path=${target.absolutePath}")
+                DownloadOutcome.Success(target.absolutePath, fakeBytes.size.toLong())
+            }
+        } catch (e: CancellationException) {
+            UpdateLogic.deleteOwnPart(dir, part.name)
+            Log.i(FakeSessionRuntime.TAG, "UPDATE_FAKE_DOWNLOAD_CANCELLED part=${part.name}")
+            throw e
+        } catch (e: Throwable) {
+            UpdateLogic.deleteOwnPart(dir, part.name)
+            throw e
+        }
+    }
 }
 
 /**
@@ -644,6 +796,7 @@ class FakeSessionLauncherActivity : AppCompatActivity() {
             it in setOf("empty", "fail", "paged", "unpaid", "refund", "missing_fields", "commission")
         } ?: "normal")
         wireFakePointsScenario(intent.getStringExtra("pointsScenario") ?: "normal")
+        wireFakeUpdateScenario(this, intent.getStringExtra("updateScenario") ?: "normal")
         val autoSignPref = intent.hasExtra("autoSignInEnabled") && intent.getBooleanExtra("autoSignInEnabled", false)
         PointsRepository.setAutoSignInEnabled(this, autoSignPref)
         if (intent.hasExtra("autoSignInEnabled")) {
@@ -814,6 +967,19 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                             FakeSessionRuntime.TAG,
                             "POINTS_SCENARIO_SET scenario=$ps autoSign=${PointsRepository.autoSignInEnabled(context)}"
                         )
+                    }
+                    "set_update_scenario" -> {
+                        val us = intent.getStringExtra("updateScenario") ?: "normal"
+                        wireFakeUpdateScenario(context, us)
+                        Log.i(FakeSessionRuntime.TAG, "UPDATE_SCENARIO_SET scenario=$us")
+                    }
+                    "open_about" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        act?.runOnUiThread {
+                            val m = act.javaClass.getDeclaredMethod("openAbout").apply { isAccessible = true }
+                            m.invoke(act)
+                        }
+                        Log.i(FakeSessionRuntime.TAG, "OPEN_ABOUT")
                     }
                     "auto_signin_reset_and_run" -> {
                         val repo = PointsRepository.getInstance(context) { TokenStore(context).loadToken() }

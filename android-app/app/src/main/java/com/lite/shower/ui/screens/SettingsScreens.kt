@@ -1,20 +1,34 @@
 package com.lite.shower.ui.screens
 
 import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.net.toUri
 import com.lite.shower.BuildConfig
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.DeviceStoreThemeBridge
+import com.lite.shower.data.DownloadOutcome
+import com.lite.shower.data.HttpUpdateDataSource
 import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
+import com.lite.shower.data.UpdateCheckResult
+import com.lite.shower.data.UpdateDataSource
+import com.lite.shower.data.UpdateInstaller
 import com.lite.shower.data.PointsRepository
 import com.lite.shower.session.SessionState
 import com.lite.shower.ui.components.BasicIconType
+import com.lite.shower.ui.components.BtnState
 import com.lite.shower.ui.components.InfoRowView
 import com.lite.shower.ui.components.ListRows
+import com.lite.shower.ui.components.ModalController
+import com.lite.shower.ui.components.ModalShellView
 import com.lite.shower.ui.components.PageHeaders
+import com.lite.shower.ui.components.SettingsRowView
 import com.lite.shower.ui.components.ThemeCards
 import com.lite.shower.ui.components.ThemePreviewCard
 import com.lite.shower.ui.components.UiCards
@@ -26,6 +40,13 @@ import com.lite.shower.ui.theme.ThemePalette
 import com.lite.shower.ui.theme.WarmStonePalette
 import com.lite.shower.ui.theme.bindPalette
 import com.lite.shower.ui.theme.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import java.io.File
 
 class SettingsScreen(
     private val context: Context,
@@ -291,6 +312,8 @@ class GuideScreen(
 
 class AboutScreen(
     private val context: Context,
+    private val scope: CoroutineScope,
+    private val onToast: (String) -> Unit,
     private val onBack: () -> Unit
 ) : Screen {
     override val rootView: FrameLayout = FrameLayout(context).apply {
@@ -299,6 +322,20 @@ class AboutScreen(
     }
 
     private var built: Boolean = false
+    private var updateRow: SettingsRowView? = null
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    private var checkInFlight: Boolean = false
+    private var downloadInFlight: Boolean = false
+    private var downloadSeq: Long = 0L
+    private val modal = ModalController(context)
+
+    override fun onDispose() {
+        checkJob?.cancel()
+        downloadJob?.cancel()
+        downloadInFlight = false
+        modal.dismissAll(notifyCallback = false)
+    }
 
     override fun render(state: SessionState) {
         if (built) return
@@ -322,6 +359,21 @@ class AboutScreen(
         )
         content.addView(brandCard, context.uiVlp(8))
 
+        content.addView(UiCards.sectionHeader(context, "更新"), context.uiVlp(24))
+        val updateGroup = UiCards.group(context)
+        val row = ListRows.settings(
+            context,
+            BasicIconType.INFO,
+            "检查更新",
+            "从 GitHub Releases 获取最新版本",
+            UpdateLogic.idleStatusText(BuildConfig.VERSION_NAME),
+            false
+        ) { startCheck() }
+        row.tag = "about_check_update"
+        updateRow = row
+        updateGroup.addView(row)
+        content.addView(updateGroup, context.uiVlp(12))
+
         content.addView(UiCards.sectionHeader(context, "说明"), context.uiVlp(24))
         val infoGroup = UiCards.group(context)
         infoGroup.addView(
@@ -339,5 +391,287 @@ class AboutScreen(
             scaffold.root,
             FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
         )
+    }
+
+    private fun setStatus(text: String) {
+        val view = updateRow?.statusView ?: return
+        view.text = text
+        if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
+    }
+
+    private fun startCheck() {
+        if (checkInFlight) return
+        checkInFlight = true
+        setStatus(UpdateLogic.STATUS_CHECKING)
+        checkJob?.cancel()
+        checkJob = scope.launch {
+            val source = UpdateDataSource.debugOverride() ?: HttpUpdateDataSource(context.applicationContext)
+            val result = try {
+                source.fetchLatest()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                UpdateCheckResult.Failure(UpdateLogic.UpdateFailureKind.UNKNOWN, e.message ?: "")
+            } finally {
+                checkInFlight = false
+            }
+            when (result) {
+                is UpdateCheckResult.Success -> handleRelease(result.release)
+                is UpdateCheckResult.Failure -> {
+                    setStatus(UpdateLogic.STATUS_FAILED)
+                    val text = UpdateLogic.failureText(result.kind)
+                    onToast("$text，可到浏览器下载")
+                    showBrowserFallbackDialog("检查更新失败", null, text)
+                }
+            }
+        }
+    }
+
+    private fun handleRelease(release: UpdateLogic.ReleaseInfo) {
+        val local = BuildConfig.VERSION_NAME
+        when (UpdateLogic.decideUpdate(release.tagName, local)) {
+            UpdateLogic.UpdateDecision.IGNORE -> {
+                setStatus(UpdateLogic.idleStatusText(local))
+            }
+            UpdateLogic.UpdateDecision.LATEST -> {
+                setStatus(UpdateLogic.STATUS_LATEST)
+                onToast("已是最新版本 v$local")
+            }
+            UpdateLogic.UpdateDecision.NEWER -> {
+                setStatus(UpdateLogic.STATUS_NEWER)
+                showNewVersionDialog(release)
+            }
+        }
+    }
+
+    private fun showNewVersionDialog(release: UpdateLogic.ReleaseInfo) {
+        val shell = ModalShellView(context).configureShell("发现新版本", showCloseButton = false)
+        val urlAllowed = release.hasApk && UpdateLogic.isAllowedDownloadUrl(release.apkUrl.orEmpty())
+        val canDownload = urlAllowed && !release.digestInvalid
+        val lines = mutableListOf(
+            "最新版本：${release.tagName}",
+            "当前版本：v${BuildConfig.VERSION_NAME}"
+        )
+        if (release.hasApk) lines.add("安装包：${UpdateLogic.formatSize(release.apkSize)}")
+        if (canDownload && release.apkSha256 == null) {
+            lines.add("未提供校验值，安装前请自行确认来源")
+        }
+        shell.addSlotView(ModalShellView.paramCard(context, lines))
+        val notes = UpdateLogic.releaseNotesPreview(release.notes)
+        if (notes.isNotBlank()) {
+            shell.addSlotView(
+                context.uiText(
+                    notes,
+                    DesignTokens.TEXT_SIZE_BODY,
+                    lineHeightDp = 22f,
+                    colorSlot = { it.textBody }
+                )
+            )
+        }
+        if (canDownload) {
+            shell.setButtons(
+                leftText = "稍后",
+                rightText = "下载更新",
+                onLeft = { modal.dismissAll(notifyCallback = false) },
+                onRight = {
+                    if (!downloadInFlight) {
+                        modal.dismissAll(notifyCallback = false)
+                        startDownload(release)
+                    }
+                }
+            )
+        } else {
+            val note = when {
+                !release.hasApk -> "该版本未提供可安装的 APK，请到 GitHub Releases 页面下载。"
+                release.digestInvalid -> "安装包校验值格式无效，为安全起见请到 GitHub Releases 页面下载。"
+                else -> "安装包下载地址不受信任，请到 GitHub Releases 页面下载。"
+            }
+            shell.addSlotView(
+                UiCards.accentNote(context, note)
+            )
+            shell.setButtons(
+                leftText = "关闭",
+                rightText = "打开下载页",
+                onLeft = { modal.dismissAll(notifyCallback = false) },
+                onRight = {
+                    modal.dismissAll(notifyCallback = false)
+                    openBrowser(release.htmlUrl)
+                }
+            )
+        }
+        modal.showDialog(shell, cancelable = true, kind = "app_update", onCancel = { modal.dismissAll(notifyCallback = false) })
+    }
+
+    private fun startDownload(release: UpdateLogic.ReleaseInfo) {
+        if (downloadInFlight) return
+        val url = release.apkUrl.orEmpty()
+        if (!UpdateLogic.isAllowedDownloadUrl(url)) {
+            val text = UpdateLogic.downloadFailureText(UpdateLogic.DownloadFailureKind.BAD_URL)
+            onToast(text)
+            showBrowserFallbackDialog("下载失败", release.htmlUrl, text)
+            return
+        }
+        if (release.digestInvalid) {
+            showBrowserFallbackDialog(
+                "无法下载更新",
+                release.htmlUrl,
+                "安装包校验值格式无效，请到浏览器下载"
+            )
+            return
+        }
+        downloadInFlight = true
+        val seq = ++downloadSeq
+        val shell = ModalShellView(context).configureShell("正在下载更新", showCloseButton = false)
+        val progressCard = ModalShellView.paramCard(context, listOf("下载进度：0%", "已下载 0 B"))
+        val progressLines = ModalShellView.paramCardTextViews(progressCard)
+        val lineProgress = progressLines.getOrNull(0)
+        val lineBytes = progressLines.getOrNull(1)
+        shell.addSlotView(progressCard)
+        shell.addSlotView(
+            UiCards.accentNote(context, "下载完成后将校验安装包并打开系统安装确认页，是否安装由你确认。")
+        )
+        val (_, rightBtn) = shell.setButtons(
+            leftText = "取消下载",
+            rightText = "下载中…",
+            onLeft = {
+                downloadJob?.cancel()
+                downloadInFlight = false
+                modal.dismissAll(notifyCallback = false)
+            },
+            onRight = null
+        )
+        rightBtn.setBtnState(BtnState.LOADING)
+        modal.showDialog(shell, cancelable = false, kind = "app_update_download")
+        val previous = downloadJob
+        var lastUiAt = 0L
+        downloadJob = scope.launch {
+            try {
+                previous?.cancelAndJoin()
+                val source = UpdateDataSource.debugOverride() ?: HttpUpdateDataSource(context.applicationContext)
+                val jobScope = this
+                val outcome = try {
+                    source.downloadApk(url, release.apkSha256) { done, total ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastUiAt >= 200L || (total > 0 && done >= total)) {
+                            lastUiAt = now
+                            jobScope.launch(Dispatchers.Main.immediate) progress@ {
+                                if (modal.activeKind != "app_update_download") return@progress
+                                lineProgress?.text =
+                                    if (total > 0) "下载进度：${(done * 100 / total).coerceIn(0, 100)}%" else "下载进度：计算中"
+                                lineBytes?.text =
+                                    if (total > 0) "已下载 ${UpdateLogic.formatSize(done)} / ${UpdateLogic.formatSize(total)}"
+                                    else "已下载 ${UpdateLogic.formatSize(done)}"
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    DownloadOutcome.Failure(UpdateLogic.DownloadFailureKind.IO, e.message ?: "")
+                }
+                if (modal.activeKind != "app_update_download") return@launch
+                modal.dismissAll(notifyCallback = false)
+                when (outcome) {
+                    is DownloadOutcome.Success -> onDownloadSuccess(outcome, release)
+                    is DownloadOutcome.Failure -> onDownloadFailure(outcome, release)
+                }
+            } finally {
+                if (seq == downloadSeq) downloadInFlight = false
+            }
+        }
+    }
+
+    private fun onDownloadSuccess(outcome: DownloadOutcome.Success, release: UpdateLogic.ReleaseInfo) {
+        if (BuildConfig.DEBUG && UpdateDataSource.debugOverride() != null) {
+            onToast("[fake] 安装意图已就绪")
+            return
+        }
+        val file = File(outcome.filePath)
+        if (!file.exists()) {
+            val text = "安装包文件不存在，请重新下载或到浏览器下载"
+            onToast(text)
+            showBrowserFallbackDialog("下载失败", release.htmlUrl, text)
+            return
+        }
+        if (!UpdateInstaller.canRequestInstall(context)) {
+            showInstallPermissionDialog(file, release)
+            return
+        }
+        installOrFallback(file, release)
+    }
+
+    private fun installOrFallback(file: File, release: UpdateLogic.ReleaseInfo) {
+        if (!UpdateInstaller.launchInstall(context, file)) {
+            val text = "系统拦截了安装，请到浏览器下载后手动安装"
+            onToast(text)
+            showBrowserFallbackDialog("无法打开系统安装页", release.htmlUrl, text)
+        }
+    }
+
+    private fun onDownloadFailure(failure: DownloadOutcome.Failure, release: UpdateLogic.ReleaseInfo) {
+        val text = UpdateLogic.downloadFailureText(failure.kind)
+        onToast(text)
+        val title = if (failure.kind == UpdateLogic.DownloadFailureKind.CHECKSUM_MISMATCH) "校验失败" else "下载失败"
+        showBrowserFallbackDialog(title, release.htmlUrl, text)
+    }
+
+    private fun showInstallPermissionDialog(file: File, release: UpdateLogic.ReleaseInfo) {
+        val shell = ModalShellView(context).configureShell("需要安装权限", showCloseButton = false)
+        shell.addSlotView(
+            ModalShellView.paramCard(
+                context,
+                listOf(
+                    "请先允许「月半Lite」安装未知应用",
+                    "授权后返回本页，再点「继续安装」"
+                )
+            )
+        )
+        shell.addSlotView(UiCards.accentNote(context, "系统会要求你确认是否安装，本应用不会静默安装。"))
+        var rightBtn: TextView? = null
+        val buttons = shell.setButtons(
+            leftText = "取消",
+            rightText = "去授权",
+            onLeft = { modal.dismissAll(notifyCallback = false) },
+            onRight = {
+                if (UpdateInstaller.canRequestInstall(context)) {
+                    modal.dismissAll(notifyCallback = false)
+                    installOrFallback(file, release)
+                } else if (UpdateInstaller.openUnknownSourcesSettings(context)) {
+                    rightBtn?.text = "继续安装"
+                } else {
+                    onToast("无法打开系统设置，请手动到设置中允许安装未知应用")
+                }
+            }
+        )
+        rightBtn = buttons.second
+        modal.showDialog(shell, cancelable = true, kind = "app_update_permission", onCancel = { modal.dismissAll(notifyCallback = false) })
+    }
+
+    private fun showBrowserFallbackDialog(title: String, htmlUrl: String?, message: String? = null) {
+        val shell = ModalShellView(context).configureShell(title, showCloseButton = false)
+        if (!message.isNullOrBlank()) {
+            shell.addSlotView(ModalShellView.paramCard(context, listOf(message)))
+        }
+        shell.addSlotView(UiCards.accentNote(context, "可到 GitHub Releases 页面用浏览器下载安装包，再手动安装。"))
+        shell.setButtons(
+            leftText = "关闭",
+            rightText = "打开下载页",
+            onLeft = { modal.dismissAll(notifyCallback = false) },
+            onRight = {
+                modal.dismissAll(notifyCallback = false)
+                openBrowser(htmlUrl)
+            }
+        )
+        modal.showDialog(shell, cancelable = true, kind = "app_update_fallback", onCancel = { modal.dismissAll(notifyCallback = false) })
+    }
+
+    private fun openBrowser(htmlUrl: String?) {
+        val url = UpdateLogic.browserFallbackUrl(htmlUrl)
+        val ok = runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }.isSuccess
+        if (!ok) onToast("无法打开浏览器，请手动访问 $url")
     }
 }

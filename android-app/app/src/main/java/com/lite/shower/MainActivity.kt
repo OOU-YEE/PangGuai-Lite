@@ -1115,9 +1115,14 @@ class MainActivity : AppCompatActivity() {
         pushSecondary(
             AppRoute.ABOUT,
             TAG_ABOUT,
-            AboutScreen(this) {
-                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
-            }
+            AboutScreen(
+                context = this,
+                scope = lifecycleScope,
+                onToast = { toast(it) },
+                onBack = {
+                    finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+                }
+            )
         )
     }
 

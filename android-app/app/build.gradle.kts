@@ -5,6 +5,12 @@ plugins {
 }
 
 fun readShowerSecrets(): Pair<String, String> {
+    // 云编译（GitHub Actions）经环境变量注入密钥；本地仍走反编译文件回退，行为不变。
+    val envSecret = System.getenv("SHOWER_API_SECRET")
+    val envLoc = System.getenv("SHOWER_LOCATION_SECRET")
+    if (!envSecret.isNullOrBlank() && !envLoc.isNullOrBlank()) {
+        return Pair(envSecret, envLoc)
+    }
     val interceptorFile = rootProject.file("../local-artifacts/decompiled/clean-src/com/qiekj/user/http/interceptor/HeadInterceptor.java")
     if (!interceptorFile.exists()) {
         throw GradleException("缺少签名密钥来源文件: ${interceptorFile.absolutePath}")
@@ -28,8 +34,8 @@ android {
         applicationId = "com.lite.shower"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.2"
 
         buildConfigField("String", "API_SECRET", "\"${secrets.first}\"")
         buildConfigField("String", "LOCATION_SECRET", "\"${secrets.second}\"")

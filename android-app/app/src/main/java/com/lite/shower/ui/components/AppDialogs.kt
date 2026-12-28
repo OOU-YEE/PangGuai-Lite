@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.widget.TextViewCompat
 import com.lite.shower.ui.theme.DesignTokens
@@ -209,6 +210,19 @@ class ModalShellView(context: Context) : LinearLayout(context) {
                 }
             }
             return box
+        }
+
+        /** 按公共 tag 取 paramCard 的文本行，避免页面依赖子 View 下标。 */
+        fun paramCardTextViews(card: View): List<TextView> {
+            val out = ArrayList<TextView>()
+            fun collect(view: View) {
+                if (view is TextView && view.tag == "modal_param_text") out.add(view)
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) collect(view.getChildAt(i))
+                }
+            }
+            collect(card)
+            return out
         }
 
         fun warningBox(context: Context, text: CharSequence): View {
