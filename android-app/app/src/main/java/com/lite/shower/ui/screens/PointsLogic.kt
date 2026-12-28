@@ -72,6 +72,53 @@ object PointsLogic {
         else -> PointsDeductMode.DEFAULT_OFF
     }
 
+    const val DEDUCT_DIAG_TAG = "PointsDeductDiag"
+
+    /** 对齐原版 IntegralLimitRule：字段缺失或 JSON null 视为 true；显式 false 才判 false。 */
+    fun resolveIsUserIntegral(fieldMissingOrNull: Boolean, presentValue: Boolean): Boolean =
+        if (fieldMissingOrNull) true else presentValue
+
+    /** limitRule 诊断日志输入（只装白名单字段，原始 data 不落盘）。 */
+    data class LimitRuleDiag(
+        val versionName: String,
+        val code: Int?,
+        val msg: String,
+        val dataIsObject: Boolean,
+        val dataKeys: List<String>,
+        val flagHas: Boolean,
+        val flagNull: Boolean,
+        val flagRawType: String,
+        val flagRawValue: String,
+        val integralTotalRaw: String,
+        val minUsageCountRaw: String,
+        val resolvedIsUserIntegral: Boolean
+    )
+
+    /** limitRule 诊断日志行（单行；msg 换行折叠为空格）。 */
+    fun limitRuleDiagLine(d: LimitRuleDiag): String =
+        "limitRule version=${d.versionName} code=${d.code} msg=${singleLine(d.msg)} " +
+            "dataObj=${d.dataIsObject} dataKeys=[${d.dataKeys.joinToString(",")}] " +
+            "flag.has=${d.flagHas} flag.null=${d.flagNull} flag.type=${d.flagRawType} " +
+            "flag.value=${d.flagRawValue} integralTotal=${d.integralTotalRaw} " +
+            "minUsageCount=${d.minUsageCountRaw} resolved=${d.resolvedIsUserIntegral}"
+
+    /** checkUserIsRisk 诊断日志输入（原始值仅在 Boolean 时透出）。 */
+    data class RiskDiag(
+        val code: Int?,
+        val msg: String,
+        val dataRawType: String,
+        val dataRawValue: String,
+        val parsedOk: Boolean,
+        val parsedValue: Boolean?
+    )
+
+    /** checkUserIsRisk 诊断日志行（单行）。 */
+    fun riskDiagLine(d: RiskDiag): String =
+        "risk code=${d.code} msg=${singleLine(d.msg)} data.type=${d.dataRawType} " +
+            "data.value=${d.dataRawValue} parsed.ok=${d.parsedOk} parsed.value=${d.parsedValue}"
+
+    private fun singleLine(text: String): String = text.replace("\r", " ").replace("\n", " ")
+
     /** 风控 fail-closed：只有明确请求成功且 isRisk=false 才开启；接口失败/超时/null 一律 BLOCKED 强制回关。 */
     fun deductModeAfterRiskCheck(requestOk: Boolean, isRisk: Boolean?): PointsDeductMode =
         if (requestOk && isRisk == false) PointsDeductMode.ENABLED_ON else PointsDeductMode.BLOCKED

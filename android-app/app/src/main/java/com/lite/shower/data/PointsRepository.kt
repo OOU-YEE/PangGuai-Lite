@@ -1,6 +1,7 @@
 package com.lite.shower.data
 
 import android.content.Context
+import android.util.Log
 import com.lite.shower.BuildConfig
 import com.lite.shower.ui.screens.PointsLogic
 import com.lite.shower.ui.screens.PointsSnapshot
@@ -186,15 +187,82 @@ class QiekjPointsDataSource(
         return PointsFetch(true, flag, code = r.code)
     }
 
+    /** 诊断日志只在 debug 构建输出；任何日志异常不得影响解析与返回值。 */
+    private fun logLimitRuleDiag(r: ApiResult) {
+        if (!BuildConfig.DEBUG) return
+        runCatching {
+            val o = r.dataObj
+            val flagHas = o?.has("isUserIntegral") == true
+            val flagNull = flagHas && o!!.isNull("isUserIntegral")
+            val flagRaw = o?.takeIf { it.has("isUserIntegral") && !it.isNull("isUserIntegral") }?.opt("isUserIntegral")
+            val resolved = PointsLogic.resolveIsUserIntegral(
+                fieldMissingOrNull = !flagHas || flagNull,
+                presentValue = o?.optBoolean("isUserIntegral", false) ?: false
+            )
+            val line = PointsLogic.limitRuleDiagLine(
+                PointsLogic.LimitRuleDiag(
+                    versionName = QiekjClient.VERSION_NAME,
+                    code = r.code,
+                    msg = r.msg,
+                    dataIsObject = o != null,
+                    dataKeys = o?.let { obj -> buildList { obj.keys().forEach { add(it) } } } ?: emptyList(),
+                    flagHas = flagHas,
+                    flagNull = flagNull,
+                    flagRawType = when {
+                        o == null -> "no-data"
+                        !flagHas -> "absent"
+                        flagNull -> "null"
+                        else -> flagRaw?.javaClass?.simpleName ?: "unknown"
+                    },
+                    flagRawValue = when {
+                        o == null || !flagHas -> ""
+                        flagNull -> "null"
+                        else -> flagRaw.toString()
+                    },
+                    integralTotalRaw = o?.takeIf { it.has("integralTotal") && !it.isNull("integralTotal") }
+                        ?.opt("integralTotal")?.toString() ?: "",
+                    minUsageCountRaw = o?.takeIf { it.has("minUsageCount") && !it.isNull("minUsageCount") }
+                        ?.opt("minUsageCount")?.toString() ?: "",
+                    resolvedIsUserIntegral = resolved
+                )
+            )
+            Log.d(PointsLogic.DEDUCT_DIAG_TAG, line)
+        }
+    }
+
+    private fun logRiskDiag(r: ApiResult) {
+        if (!BuildConfig.DEBUG) return
+        runCatching {
+            val parsed = r.data as? Boolean
+            val line = PointsLogic.riskDiagLine(
+                PointsLogic.RiskDiag(
+                    code = r.code,
+                    msg = r.msg,
+                    dataRawType = r.data?.javaClass?.simpleName ?: "null",
+                    dataRawValue = if (r.data is Boolean) r.data.toString() else "",
+                    parsedOk = r.isCodeOk && parsed != null,
+                    parsedValue = parsed
+                )
+            )
+            Log.d(PointsLogic.DEDUCT_DIAG_TAG, line)
+        }
+    }
+
     override suspend fun limitRule(token: String): PointsFetch<LimitRuleData> {
         val r = client.limitRule(tokenOverride = token)
+        logLimitRuleDiag(r)
         if (!r.isCodeOk) return PointsFetch(false, msg = errorMsg(r), code = r.code)
         val o = r.dataObj ?: return PointsFetch(false, msg = "抵扣规则数据为空", code = r.code)
+        val flagHas = o.has("isUserIntegral")
+        val flagNull = flagHas && o.isNull("isUserIntegral")
         return PointsFetch(
             true,
             LimitRuleData(
                 integralTotal = o.optInt("integralTotal", 0),
-                isUserIntegral = o.optBoolean("isUserIntegral", false),
+                isUserIntegral = PointsLogic.resolveIsUserIntegral(
+                    fieldMissingOrNull = !flagHas || flagNull,
+                    presentValue = o.optBoolean("isUserIntegral", false)
+                ),
                 minUsageCount = o.optInt("minUsageCount", 0)
             ),
             code = r.code
@@ -203,6 +271,7 @@ class QiekjPointsDataSource(
 
     override suspend fun checkUserIsRisk(token: String): PointsFetch<Boolean> {
         val r = client.checkUserIsRisk(tokenOverride = token)
+        logRiskDiag(r)
         if (!r.isCodeOk) return PointsFetch(false, msg = errorMsg(r), code = r.code)
         val flag = (r.data as? Boolean) ?: return PointsFetch(false, msg = "风控接口返回格式异常", code = r.code)
         return PointsFetch(true, flag, code = r.code)
