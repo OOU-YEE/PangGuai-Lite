@@ -1,0 +1,23 @@
+package com.lite.shower.ui.shell
+
+enum class ControlBarRevealAction { HIDE_CANCEL_RESET, FADE_IN, SHOW }
+
+/**
+ * ControlBarHost 的可见性动作决策（生产 / 单测同源）。
+ * - HIDDEN -> 任意显示态（含 null 首显）：dockLayer 整体淡入。
+ * - 显示态之间切换：不动 dockLayer 透明度，保持既有胶囊合并动效。
+ * - 任意态 -> HIDDEN：取消进行中的淡入并复位 alpha=1，避免下次显示残留半透明。
+ */
+object ControlBarRevealPolicy {
+    const val FADE_IN_DURATION_MS: Long = 200L
+    const val CURVE_X1: Float = 0.215f
+    const val CURVE_Y1: Float = 0.61f
+    const val CURVE_X2: Float = 0.355f
+    const val CURVE_Y2: Float = 1f
+
+    fun actionFor(previous: ShellBarMode?, next: ShellBarMode): ControlBarRevealAction = when {
+        next == ShellBarMode.HIDDEN -> ControlBarRevealAction.HIDE_CANCEL_RESET
+        previous == null || previous == ShellBarMode.HIDDEN -> ControlBarRevealAction.FADE_IN
+        else -> ControlBarRevealAction.SHOW
+    }
+}

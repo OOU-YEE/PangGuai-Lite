@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -48,12 +49,35 @@ class ControlBarHost(context: Context) {
     }
 
     fun render(ui: ControlBarUi, state: SessionState) {
-        if (ui.mode == ShellBarMode.HIDDEN) {
-            dockLayer.visibility = View.GONE
-            lastMode = ShellBarMode.HIDDEN
-            return
+        when (ControlBarRevealPolicy.actionFor(lastMode, ui.mode)) {
+            ControlBarRevealAction.HIDE_CANCEL_RESET -> {
+                dockLayer.animate().cancel()
+                dockLayer.alpha = 1f
+                dockLayer.visibility = View.GONE
+                lastMode = ShellBarMode.HIDDEN
+                return
+            }
+            ControlBarRevealAction.FADE_IN -> {
+                dockLayer.animate().cancel()
+                dockLayer.alpha = 0f
+                dockLayer.visibility = View.VISIBLE
+                dockLayer.animate()
+                    .alpha(1f)
+                    .setDuration(ControlBarRevealPolicy.FADE_IN_DURATION_MS)
+                    .setInterpolator(
+                        PathInterpolator(
+                            ControlBarRevealPolicy.CURVE_X1,
+                            ControlBarRevealPolicy.CURVE_Y1,
+                            ControlBarRevealPolicy.CURVE_X2,
+                            ControlBarRevealPolicy.CURVE_Y2
+                        )
+                    )
+                    .start()
+            }
+            ControlBarRevealAction.SHOW -> {
+                dockLayer.visibility = View.VISIBLE
+            }
         }
-        dockLayer.visibility = View.VISIBLE
         val hadMode = lastMode != null && lastMode != ShellBarMode.HIDDEN
         when (ui.mode) {
             ShellBarMode.IDLE -> {
