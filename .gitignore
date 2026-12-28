@@ -1,5 +1,6 @@
 # 本地大体积产物、原 APK、反编译输出与工具本体（不进入版本库）
 local-artifacts/
+Temp/
 
 # 凭证与个人敏感信息
 *.token
