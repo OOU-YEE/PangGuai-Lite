@@ -32,6 +32,9 @@ class ScreenRouter(private val container: FrameLayout) {
     val topRoute: AppRoute? get() = stack.lastOrNull()?.route
     val topTag: String? get() = stack.lastOrNull()?.tag
     val topScreen: Screen? get() = stack.lastOrNull()?.screen
+    val topTransition: NavTransition? get() = stack.lastOrNull()?.transition
+    /** 栈顶紧邻下一层的 Screen（跟手返回判定落点用）；depth < 2 时为 null。 */
+    val belowTopScreen: Screen? get() = stack.getOrNull(stack.size - 2)?.screen
     val tags: List<String?> get() = stack.map { it.tag }
 
     fun setBase(route: AppRoute, screen: Screen) {
@@ -136,6 +139,53 @@ class ScreenRouter(private val container: FrameLayout) {
             blockSlidingTouches(view)
             view.animate().cancel()
             slideOut(view, entry.transition, width)
+        }
+        revealLower(RevealTrigger.BACK_FINISH_FLOW)
+        return true
+    }
+
+    /** 跟手完成 adoption：外部已把 view 拖到位，入栈但不再启动进入动画。 */
+    fun adoptPush(route: AppRoute?, screen: Screen, tag: String?, transition: NavTransition) {
+        revealGeneration++
+        val view = screen.rootView
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationX = 0f
+        if (view.parent !== container) {
+            container.addView(view, matchParent())
+        } else {
+            view.bringToFront()
+        }
+        stack.add(Entry(route, tag, screen, transition))
+        onStackChanged?.invoke()
+    }
+
+    /** 跟手返回：栈操作与 pop() 完全同构（onDispose/revealLower），但跳过 slideOut，直接 removeView。 */
+    fun popAdopted(): Boolean {
+        if (stack.size <= 1) return false
+        revealGeneration++
+        val entry = stack.removeAt(stack.lastIndex)
+        entry.screen.onDispose()
+        val view = entry.screen.rootView
+        blockSlidingTouches(view)
+        view.animate().cancel()
+        container.removeView(view)
+        revealLower(RevealTrigger.BACK_POP)
+        return true
+    }
+
+    /** 跟手 finishFlow：与 finishFlowToTag 同构，跳过 slideOut。targetTag 必须在栈内且非栈顶。 */
+    fun finishFlowToTagAdopted(targetTag: String?): Boolean {
+        val index = stack.indexOfLast { it.tag == targetTag }
+        if (index < 0 || index >= stack.size - 1) return false
+        revealGeneration++
+        while (stack.size - 1 > index) {
+            val removed = stack.removeAt(stack.lastIndex)
+            removed.screen.onDispose()
+            val view = removed.screen.rootView
+            blockSlidingTouches(view)
+            view.animate().cancel()
+            container.removeView(view)
         }
         revealLower(RevealTrigger.BACK_FINISH_FLOW)
         return true

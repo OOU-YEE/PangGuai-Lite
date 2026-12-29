@@ -356,6 +356,19 @@ object DesignTokens {
     const val NAV_EASE_X2: Float = 0.355f
     const val NAV_EASE_Y2: Float = 1f
 
+    // ---- 导航手势（R5-B v3）----
+    const val NAV_SWIPE_MIN_DISTANCE_DP: Int = 64
+    const val NAV_SWIPE_DOMINANCE: Float = 1.5f
+    const val NAV_SWIPE_MIN_VELOCITY_DP_S: Float = 400f
+    const val NAV_SWIPE_EDGE_GUARD_DP: Int = 8
+
+    // ---- 跟手拖拽（R5-C）----
+    const val NAV_DRAG_CAPTURE_DP: Int = 24
+    const val NAV_DRAG_COMMIT_FRACTION: Float = 0.35f
+    const val NAV_DRAG_FLING_MIN_FRACTION: Float = 0.12f
+    const val NAV_DRAG_PARALLAX: Float = 0.25f
+    const val NAV_DRAG_SETTLE_MIN_MS: Long = 80L
+
 }
 
 fun Context.dp(value: Int): Int =

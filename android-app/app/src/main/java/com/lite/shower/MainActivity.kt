@@ -30,6 +30,11 @@ import com.lite.shower.session.ShowerSessionController
 import com.lite.shower.ui.ScanActivity
 import com.lite.shower.ui.ScanMode
 import com.lite.shower.ui.nav.AppRoute
+import com.lite.shower.ui.nav.DragSession
+import com.lite.shower.ui.nav.NavDragDirection
+import com.lite.shower.ui.nav.NavSwipeAction
+import com.lite.shower.ui.nav.NavSwipeContainer
+import com.lite.shower.ui.nav.NavSwipePageState
 import com.lite.shower.ui.nav.NavTransition
 import com.lite.shower.ui.nav.ScreenRouter
 import com.lite.shower.ui.nav.StageRouteMapper
@@ -72,6 +77,7 @@ import com.lite.shower.ui.shell.ControlBarHost
 import com.lite.shower.ui.shell.ControlBarState
 import com.lite.shower.ui.shell.OverlayHost
 import com.lite.shower.ui.shell.SessionExitPolicy
+import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.ThemeManager
 import com.lite.shower.ui.theme.bindPalette
 import kotlinx.coroutines.launch
@@ -96,6 +102,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG_POINTS = "page_35"
         private const val TAG_ORDERS = "page_36_orders"
         private const val TAG_ORDER_DETAIL = "page_37_order"
+        private const val DESIGN_FALLBACK_WIDTH_DP = 390
 
         internal fun resetColdStartRecoveryForDebug() {
             recoveredControllerRef = null
@@ -106,7 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var deviceStore: DeviceStore
     private lateinit var tokenStore: TokenStore
     private lateinit var rootFrame: FrameLayout
-    private lateinit var screenContainer: FrameLayout
+    private lateinit var screenContainer: NavSwipeContainer
     private lateinit var router: ScreenRouter
     private val pointsRepository: PointsRepository by lazy {
         PointsRepository.getInstance(this) { TokenReadCache.load(this, tokenStore) }
@@ -124,6 +131,11 @@ class MainActivity : AppCompatActivity() {
     private var d2FromManualFlow: Boolean = false
     private var d2ManualSn: String = ""
     private var lastSkuAlignedKey: String? = null
+
+    // R5-C 跟手拖拽：预构建的 28 页（同一时刻最多一个）与各二级页的回退落点解析器
+    private data class BackTarget(val screen: Screen, val targetTag: String?)
+    private val backPlans = java.util.WeakHashMap<Screen, () -> BackTarget?>()
+    private var prebuiltSettings: SettingsScreen? = null
 
     private val paletteListener = ThemeManager.PaletteChangeListener { palette ->
         ThemeManager.applySystemBars(this, palette)
@@ -208,7 +220,12 @@ class MainActivity : AppCompatActivity() {
             tag = "root_frame"
             bindPalette { p -> setBackgroundColor(p.pageBg) }
         }
-        screenContainer = FrameLayout(this).apply {
+        screenContainer = NavSwipeContainer(
+            context = this,
+            pageStateProvider = { currentSwipePageState() },
+            onNavSwipe = { action -> handleNavSwipe(action) },
+            onDragStart = { direction -> handleNavDragStart(direction) }
+        ).apply {
             tag = "screen_container"
             bindPalette { p -> setBackgroundColor(p.pageBg) }
         }
@@ -318,11 +335,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        if (::screenContainer.isInitialized) {
+            screenContainer.abortActiveGesture()
+        }
         ThemeManager.removeOnPaletteChangedListener(paletteListener)
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (::screenContainer.isInitialized) {
+            screenContainer.abortActiveGesture()
+        }
+        disposePrebuiltSettings()
         if (::overlayHost.isInitialized) {
             overlayHost.dismissAll()
         }
@@ -332,6 +356,15 @@ class MainActivity : AppCompatActivity() {
         screenCache.values.forEach { screen -> screen.onDispose() }
         screenCache.clear()
         super.onDestroy()
+    }
+
+    private fun disposePrebuiltSettings() {
+        val pending = prebuiltSettings ?: return
+        prebuiltSettings = null
+        if (::screenContainer.isInitialized) {
+            screenContainer.removeView(pending.rootView)
+        }
+        pending.onDispose()
     }
 
     private fun wireControlBar() {
@@ -945,6 +978,167 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun currentSwipePageState(): NavSwipePageState {
+        if (!::overlayHost.isInitialized || !::router.isInitialized) return NavSwipePageState.OTHER
+        if (overlayHost.isShowing() || addFlowActive || manualFlowActive) return NavSwipePageState.OTHER
+        if (router.depth == 1 && router.baseRoute == AppRoute.HOME) return NavSwipePageState.HOME_BASE
+        if (router.depth > 1 && router.topTransition == NavTransition.SLIDE_LEFT &&
+            !isSwipeExcludedFlowTag(router.topTag)
+        ) {
+            return NavSwipePageState.SECONDARY_LEFT
+        }
+        // R5-D：仅主页栈底右入的 29 登录页可右滑返回；28→29 设置链（SLIDE_LEFT）与叠页天然不满足。
+        if (router.depth > 1 && router.baseRoute == AppRoute.HOME &&
+            router.topTransition == NavTransition.SLIDE_RIGHT &&
+            router.topTag == TAG_ACCOUNT && !isSwipeExcludedFlowTag(router.topTag)
+        ) {
+            return NavSwipePageState.SECONDARY_RIGHT
+        }
+        return NavSwipePageState.OTHER
+    }
+
+    /**
+     * 07 手输/预检流程页以 SLIDE_LEFT 入栈且提交前流程旗标尚未置位，
+     * 按交接单「流程页左滑不触发」口径在此显式排除，避免与流程取消语义冲突。
+     */
+    private fun isSwipeExcludedFlowTag(tag: String?): Boolean = when (tag) {
+        TAG_SN_START, TAG_SN_ADD, TAG_FLOW_LOADING, TAG_FLOW_PASS -> true
+        else -> false
+    }
+
+    private fun handleNavSwipe(action: NavSwipeAction) {
+        when (action) {
+            NavSwipeAction.OPEN_SETTINGS -> openSettings()
+            NavSwipeAction.BACK -> handleBack()
+            NavSwipeAction.BACK_RIGHT -> handleBack()
+            NavSwipeAction.NONE -> Unit
+        }
+    }
+
+    // ---- R5-C/R5-D 双向跟手拖拽 ----
+
+    private fun handleNavDragStart(direction: NavDragDirection): DragSession? = when (direction) {
+        NavDragDirection.OPEN_SETTINGS -> startHomeDragToSettings()
+        NavDragDirection.BACK -> startBackDrag(direction)
+        NavDragDirection.BACK_RIGHT -> startBackDrag(direction)
+    }
+
+    /** 主页右滑：预构建 28 盖在主页之上（新页在上，与点按推入层序一致），随拖拽自左盖入；主页视差右移退让。 */
+    private fun startHomeDragToSettings(): DragSession? {
+        if (prebuiltSettings != null) return null
+        if (router.depth != 1 || router.baseRoute != AppRoute.HOME) return null
+        val home = router.topScreen ?: return null
+        val settings = buildSettingsScreen()
+        val settingsView = settings.rootView
+        settingsView.animate().cancel()
+        settingsView.alpha = 1f
+        settingsView.translationX = -containerWidthPx().toFloat()
+        screenContainer.addView(settingsView, dragLayoutParams())
+        settings.render(controller.state.value)
+        prebuiltSettings = settings
+        val homeView = home.rootView
+        return DragSession(
+            topView = settingsView,
+            lowerView = homeView,
+            onCommitAction = {
+                if (prebuiltSettings === settings) prebuiltSettings = null
+                homeView.translationX = 0f
+                router.adoptPush(AppRoute.SETTINGS, settings, TAG_SETTINGS, NavTransition.SLIDE_LEFT)
+                settings.render(controller.state.value)
+                renderChrome(controller.state.value)
+            },
+            onAbortAction = {
+                if (prebuiltSettings === settings) prebuiltSettings = null
+                homeView.translationX = 0f
+                screenContainer.removeView(settingsView)
+                settings.onDispose()
+            }
+        )
+    }
+
+    /**
+     * 返回跟手拖出：BACK（左入页左滑）与 BACK_RIGHT（右入页右滑）共用。
+     * 仅下层初始视差位移方向不同（BACK：+w*parallax，下层自右归位；BACK_RIGHT：-w*parallax，下层自左归位），
+     * 落点解析、DragSession 机制与完成/放弃回调方向无关。
+     */
+    private fun startBackDrag(direction: NavDragDirection): DragSession? {
+        val landing = peekBackLanding() ?: return null
+        val top = router.topScreen ?: return null
+        val targetTag = backPlans[top]?.invoke()?.takeIf { it.screen === landing }?.targetTag
+        val lower = landing
+        val lowerView = lower.rootView
+        lowerView.animate().cancel()
+        val parallaxOffset = containerWidthPx() * DesignTokens.NAV_DRAG_PARALLAX
+        lowerView.translationX = if (direction == NavDragDirection.BACK_RIGHT) -parallaxOffset else parallaxOffset
+        lowerView.alpha = 1f
+        lower.onShown()
+        val topView = top.rootView
+        return DragSession(
+            topView = topView,
+            lowerView = lowerView,
+            onCommitAction = {
+                val landed = if (targetTag == null) {
+                    router.popAdopted()
+                } else {
+                    router.finishFlowToTagAdopted(targetTag)
+                }
+                if (!landed) {
+                    topView.translationX = 0f
+                    lowerView.translationX = 0f
+                    lowerView.alpha = 1f
+                }
+            },
+            onAbortAction = {
+                topView.translationX = 0f
+                lowerView.translationX = 0f
+                lowerView.alpha = 1f
+            }
+        )
+    }
+
+    /** 当前栈顶「预期回退落点」：按 handleBack() 的 onBack 语义解析，与紧邻下一层引用一致才返回。 */
+    private fun peekBackLanding(): Screen? {
+        if (router.depth < 2) return null
+        val top = router.topScreen ?: return null
+        val target = backPlans[top]?.invoke() ?: return null
+        return if (target.screen === router.belowTopScreen) target.screen else null
+    }
+
+    private fun expectedLandingForTag(tag: String?): Screen? {
+        if (router.depth < 2) return null
+        if (router.tags.getOrNull(router.depth - 2) != tag) return null
+        return router.belowTopScreen
+    }
+
+    /** Screen.onBack() 默认 false → handleBack() 走 router.pop()，落点即紧邻下一层。 */
+    private fun registerPopBackPlan(screen: Screen) {
+        backPlans[screen] = {
+            router.belowTopScreen?.let { BackTarget(it, null) }
+        }
+    }
+
+    /** Screen.onBack() 覆写为 finishFlowToTag(tag) 的页面：落点 = 栈内该 tag 的 Entry。 */
+    private fun registerTagBackPlan(screen: Screen, tagProvider: () -> String?) {
+        backPlans[screen] = {
+            val tag = tagProvider()
+            expectedLandingForTag(tag)?.let { BackTarget(it, tag) }
+        }
+    }
+
+    private fun containerWidthPx(): Int =
+        if (screenContainer.width > 0) {
+            screenContainer.width
+        } else {
+            (DESIGN_FALLBACK_WIDTH_DP * resources.displayMetrics.density).toInt()
+        }
+
+    private fun dragLayoutParams(): FrameLayout.LayoutParams =
+        FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.TOP or Gravity.START
+        )
+
     private fun handleBack() {
         if (overlayHost.handleBack()) return
         val top = router.topScreen
@@ -1022,23 +1216,29 @@ class MainActivity : AppCompatActivity() {
         renderChrome(controller.state.value)
     }
 
+    private fun buildSettingsScreen(): SettingsScreen {
+        val screen = SettingsScreen(
+            context = this,
+            tokenStore = tokenStore,
+            deviceStore = deviceStore,
+            onOpenAccount = { openAccount() },
+            onOpenDevices = { openDevices() },
+            onOpenAppearance = { openAppearance() },
+            onOpenGuide = { openGuideFromSettings() },
+            onOpenAbout = { openAbout() },
+            onBack = { finishFlowToTag(ScreenRouter.BASE_TAG) },
+            onAutoSignInChanged = { enabled -> if (enabled) scheduleAutoSignInIfNeeded() }
+        )
+        registerPopBackPlan(screen)
+        return screen
+    }
+
     private fun openSettings(transition: NavTransition = NavTransition.SLIDE_LEFT) {
         if (router.topTag == TAG_SETTINGS) return
         pushSecondary(
             AppRoute.SETTINGS,
             TAG_SETTINGS,
-            SettingsScreen(
-                context = this,
-                tokenStore = tokenStore,
-                deviceStore = deviceStore,
-                onOpenAccount = { openAccount() },
-                onOpenDevices = { openDevices() },
-                onOpenAppearance = { openAppearance() },
-                onOpenGuide = { openGuideFromSettings() },
-                onOpenAbout = { openAbout() },
-                onBack = { finishFlowToTag(ScreenRouter.BASE_TAG) },
-                onAutoSignInChanged = { enabled -> if (enabled) scheduleAutoSignInIfNeeded() }
-            ),
+            buildSettingsScreen(),
             transition = transition
         )
     }
@@ -1048,30 +1248,34 @@ class MainActivity : AppCompatActivity() {
         pushSecondary(AppRoute.ACCOUNT, TAG_ACCOUNT, buildAccountScreen(), transition = transition)
     }
 
-    private fun buildAccountScreen(): AccountScreen = AccountScreen(
-        context = this,
-        tokenStore = tokenStore,
-        deviceStore = deviceStore,
-        controller = controller,
-        scope = lifecycleScope,
-        onTokenChanged = {
-            hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
-            if (router.baseRoute == AppRoute.HOME && router.depth == 1) {
-                (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
-            }
-            router.topScreen?.let { top ->
-                top.render(controller.state.value)
-            }
-            renderChrome(controller.state.value)
-        },
-        onBack = { finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG) },
-        onFlowFinished = {
-            hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
-            // 登录成功 / 导入 Token 成功统一 finishFlowTo(28)：栈中无 28 时回栈底主页
-            finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
-        },
-        onToast = { toast(it) }
-    )
+    private fun buildAccountScreen(): AccountScreen {
+        val screen = AccountScreen(
+            context = this,
+            tokenStore = tokenStore,
+            deviceStore = deviceStore,
+            controller = controller,
+            scope = lifecycleScope,
+            onTokenChanged = {
+                hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
+                if (router.baseRoute == AppRoute.HOME && router.depth == 1) {
+                    (screenCache[AppRoute.HOME] as? HomeScreen)?.onShown()
+                }
+                router.topScreen?.let { top ->
+                    top.render(controller.state.value)
+                }
+                renderChrome(controller.state.value)
+            },
+            onBack = { finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG) },
+            onFlowFinished = {
+                hasToken = TokenReadCache.load(this, tokenStore).isNotBlank()
+                // 登录成功 / 导入 Token 成功统一 finishFlowTo(28)：栈中无 28 时回栈底主页
+                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+            },
+            onToast = { toast(it) }
+        )
+        registerPopBackPlan(screen)
+        return screen
+    }
 
     private fun openAccountViaSettings() {
         if (stackContainsTag(TAG_ACCOUNT)) return
@@ -1081,117 +1285,107 @@ class MainActivity : AppCompatActivity() {
 
     private fun openAppearance() {
         if (router.topTag == TAG_APPEARANCE) return
-        pushSecondary(
-            AppRoute.APPEARANCE,
-            TAG_APPEARANCE,
-            AppearanceScreen(this, SessionRuntime.themeBridge(this)) {
-                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
-            }
-        )
+        val screen = AppearanceScreen(this, SessionRuntime.themeBridge(this)) {
+            finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+        }
+        registerPopBackPlan(screen)
+        pushSecondary(AppRoute.APPEARANCE, TAG_APPEARANCE, screen)
     }
 
     private fun openGuideFromSettings() {
         if (router.topTag == TAG_GUIDE) return
-        pushSecondary(
-            AppRoute.GUIDE,
-            TAG_GUIDE,
-            GuideScreen(this, Phase4Logic.GuideOrigin.SETTINGS) {
-                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
-            }
-        )
+        val screen = GuideScreen(this, Phase4Logic.GuideOrigin.SETTINGS) {
+            finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+        }
+        // GuideScreen.onBack 走 onBackAction：SETTINGS 源 finishFlowToTag(SETTINGS/BASE)
+        registerTagBackPlan(screen) {
+            if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG
+        }
+        pushSecondary(AppRoute.GUIDE, TAG_GUIDE, screen)
     }
 
     private fun openGuideFromSession() {
         if (router.topTag == TAG_GUIDE) return
-        pushSecondary(
-            AppRoute.GUIDE,
-            TAG_GUIDE,
-            GuideScreen(this, Phase4Logic.GuideOrigin.SESSION) {
-                clearTransientChainFlags()
-                controller.resetToHome(clearClue = SessionExitPolicy.shouldClearClueOnHomeReset(controller.state.value))
-                router.clearToBase()
-                val base = screenFor(AppRoute.HOME)
-                router.setBase(AppRoute.HOME, base)
-                base.render(controller.state.value)
-                renderChrome(controller.state.value)
-            }
-        )
+        val screen = GuideScreen(this, Phase4Logic.GuideOrigin.SESSION) {
+            clearTransientChainFlags()
+            controller.resetToHome(clearClue = SessionExitPolicy.shouldClearClueOnHomeReset(controller.state.value))
+            router.clearToBase()
+            val base = screenFor(AppRoute.HOME)
+            router.setBase(AppRoute.HOME, base)
+            base.render(controller.state.value)
+            renderChrome(controller.state.value)
+        }
+        // SESSION 源回退 = clearToBase + setBase(新 Home 实例)，不是紧邻下一层 -> 不注册，降级 R5-B 抬手
+        backPlans[screen] = { null }
+        pushSecondary(AppRoute.GUIDE, TAG_GUIDE, screen)
     }
 
     private fun openAbout() {
         if (router.topTag == TAG_ABOUT) return
-        pushSecondary(
-            AppRoute.ABOUT,
-            TAG_ABOUT,
-            AboutScreen(
-                context = this,
-                scope = lifecycleScope,
-                onToast = { toast(it) },
-                onBack = {
-                    finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
-                }
-            )
+        val screen = AboutScreen(
+            context = this,
+            scope = lifecycleScope,
+            onToast = { toast(it) },
+            onBack = {
+                finishFlowToTag(if (stackContainsTag(TAG_SETTINGS)) TAG_SETTINGS else ScreenRouter.BASE_TAG)
+            }
         )
+        registerPopBackPlan(screen)
+        pushSecondary(AppRoute.ABOUT, TAG_ABOUT, screen)
     }
 
     private fun openDevices(transition: NavTransition = NavTransition.SLIDE_LEFT) {
         if (router.topTag == TAG_DEVICES) return
         val originTag = router.topTag ?: ScreenRouter.BASE_TAG
-        pushSecondary(
-            AppRoute.DEVICES,
-            TAG_DEVICES,
-            DevicesManageScreen(
-                context = this,
-                deviceStore = deviceStore,
-                onBack = { finishFlowToTag(originTag) },
-                onScanAdd = {
-                    addOriginTag = TAG_DEVICES
-                    launchScan(ScanMode.ADD)
-                },
-                onManualAdd = {
-                    addOriginTag = TAG_DEVICES
-                    openSnInput(FlowMode.ADD_DEVICE)
-                },
-                onOpenDetail = { sn -> openDeviceDetail(sn) },
-                onToast = { toast(it) }
-            ),
-            transition = transition
+        val screen = DevicesManageScreen(
+            context = this,
+            deviceStore = deviceStore,
+            onBack = { finishFlowToTag(originTag) },
+            onScanAdd = {
+                addOriginTag = TAG_DEVICES
+                launchScan(ScanMode.ADD)
+            },
+            onManualAdd = {
+                addOriginTag = TAG_DEVICES
+                openSnInput(FlowMode.ADD_DEVICE)
+            },
+            onOpenDetail = { sn -> openDeviceDetail(sn) },
+            onToast = { toast(it) }
         )
+        registerPopBackPlan(screen)
+        pushSecondary(AppRoute.DEVICES, TAG_DEVICES, screen, transition = transition)
     }
 
     private fun openDeviceDetail(sn: String) {
-        pushSecondary(
-            AppRoute.DEVICE_DETAIL,
-            TAG_DEVICE_DETAIL + "_" + sn,
-            DeviceDetailScreen(
-                context = this,
-                deviceStore = deviceStore,
-                tokenStore = tokenStore,
-                sn = sn,
-                scope = lifecycleScope,
-                onBackToManage = { finishFlowToTag(TAG_DEVICES) },
-                onRemoved = { finishFlowToTag(TAG_DEVICES) },
-                onToast = { toast(it) }
-            )
+        val screen = DeviceDetailScreen(
+            context = this,
+            deviceStore = deviceStore,
+            tokenStore = tokenStore,
+            sn = sn,
+            scope = lifecycleScope,
+            onBackToManage = { finishFlowToTag(TAG_DEVICES) },
+            onRemoved = { finishFlowToTag(TAG_DEVICES) },
+            onToast = { toast(it) }
         )
+        // DeviceDetailScreen.onBack -> onBackToManage -> finishFlowToTag(TAG_DEVICES)
+        registerTagBackPlan(screen) { TAG_DEVICES }
+        pushSecondary(AppRoute.DEVICE_DETAIL, TAG_DEVICE_DETAIL + "_" + sn, screen)
     }
 
     private fun openPointsPlaceholder() = openPointsCenter()
 
     private fun openPointsCenter() {
         if (router.topTag == TAG_POINTS) return
-        pushSecondary(
-            AppRoute.POINTS_CENTER,
-            TAG_POINTS,
-            PointsCenterScreen(
-                context = this,
-                repository = pointsRepository,
-                tokenProvider = { TokenReadCache.load(this, tokenStore) },
-                scope = lifecycleScope,
-                onBack = { router.pop() },
-                onOpenLogin = { openAccount() }
-            )
+        val screen = PointsCenterScreen(
+            context = this,
+            repository = pointsRepository,
+            tokenProvider = { TokenReadCache.load(this, tokenStore) },
+            scope = lifecycleScope,
+            onBack = { router.pop() },
+            onOpenLogin = { openAccount() }
         )
+        registerPopBackPlan(screen)
+        pushSecondary(AppRoute.POINTS_CENTER, TAG_POINTS, screen)
     }
 
     /**
@@ -1226,36 +1420,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun openOrderList() {
         if (router.topTag == TAG_ORDERS) return
-        pushSecondary(
-            AppRoute.ORDER_LIST,
-            TAG_ORDERS,
-            OrderListScreen(
-                context = this,
-                tokenProvider = { TokenReadCache.load(this, tokenStore) },
-                scope = lifecycleScope,
-                onBack = { router.pop() },
-                onOpenLogin = { openAccount() },
-                onOpenOrder = { item -> openOrderDetail(item.id, item.orderNo) }
-            )
+        val screen = OrderListScreen(
+            context = this,
+            tokenProvider = { TokenReadCache.load(this, tokenStore) },
+            scope = lifecycleScope,
+            onBack = { router.pop() },
+            onOpenLogin = { openAccount() },
+            onOpenOrder = { item -> openOrderDetail(item.id, item.orderNo) }
         )
+        registerPopBackPlan(screen)
+        pushSecondary(AppRoute.ORDER_LIST, TAG_ORDERS, screen)
     }
 
     private fun openOrderDetail(orderId: String, orderNo: String) {
         if (orderId.isBlank()) return
         val tag = "${TAG_ORDER_DETAIL}_$orderId"
         if (router.topTag == tag) return
-        pushSecondary(
-            AppRoute.ORDER_DETAIL,
-            tag,
-            OrderDetailScreen(
-                context = this,
-                orderId = orderId,
-                orderNo = orderNo,
-                tokenProvider = { TokenReadCache.load(this, tokenStore) },
-                scope = lifecycleScope,
-                onBack = { router.pop() }
-            )
+        val screen = OrderDetailScreen(
+            context = this,
+            orderId = orderId,
+            orderNo = orderNo,
+            tokenProvider = { TokenReadCache.load(this, tokenStore) },
+            scope = lifecycleScope,
+            onBack = { router.pop() }
         )
+        registerPopBackPlan(screen)
+        pushSecondary(AppRoute.ORDER_DETAIL, tag, screen)
     }
 
     private fun hasLocationPermission(): Boolean =
