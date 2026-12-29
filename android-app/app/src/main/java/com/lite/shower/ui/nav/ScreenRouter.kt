@@ -6,15 +6,21 @@ import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import com.lite.shower.ui.screens.Screen
+import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.dp
 
 /**
  * 纯 View 返回栈：
  * - setBase：主链路页面由 SessionState 驱动，原地替换栈底视图（200ms 淡入）。
- * - push / pop：二级占位页从右滑入 260ms，返回向右滑出 260ms（OUT_CUBIC）。
+ * - push / pop：二级页按入口属性（Entry.transition）左/右滑入滑出（260ms OUT_CUBIC），返回原路退回。
  */
 class ScreenRouter(private val container: FrameLayout) {
-    private data class Entry(val route: AppRoute?, val tag: String?, val screen: Screen)
+    private data class Entry(
+        val route: AppRoute?,
+        val tag: String?,
+        val screen: Screen,
+        val transition: NavTransition = NavTransition.SLIDE_RIGHT
+    )
 
     private val stack = mutableListOf<Entry>()
     var onStackChanged: (() -> Unit)? = null
@@ -52,14 +58,20 @@ class ScreenRouter(private val container: FrameLayout) {
         onStackChanged?.invoke()
     }
 
-    fun push(route: AppRoute?, screen: Screen, tag: String? = null) {
+    fun push(
+        route: AppRoute?,
+        screen: Screen,
+        tag: String? = null,
+        transition: NavTransition = NavTransition.SLIDE_RIGHT
+    ) {
         revealGeneration++
         val view = screen.rootView
-        val width = if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
+        val width = containerWidth()
         view.animate().cancel()
-        view.translationX = width.toFloat()
+        view.alpha = 1f
+        view.translationX = NavDirectionPolicy.slideStartOffsetPx(transition, width)
         container.addView(view, matchParent())
-        stack.add(Entry(route, tag, screen))
+        stack.add(Entry(route, tag, screen, transition))
         view.animate()
             .translationX(0f)
             .setDuration(SLIDE_MS)
@@ -101,14 +113,9 @@ class ScreenRouter(private val container: FrameLayout) {
         entry.screen.onDispose()
         val view = entry.screen.rootView
         blockSlidingTouches(view)
-        val width = if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
+        val width = containerWidth()
         view.animate().cancel()
-        view.animate()
-            .translationX(width.toFloat())
-            .setDuration(SLIDE_MS)
-            .setInterpolator(EASE_OUT_CUBIC)
-            .withEndAction { container.removeView(view) }
-            .start()
+        slideOut(view, entry.transition, width)
         revealLower(RevealTrigger.BACK_POP)
         return true
     }
@@ -117,25 +124,33 @@ class ScreenRouter(private val container: FrameLayout) {
         val index = stack.indexOfLast { it.tag == targetTag }
         if (index < 0 || index >= stack.size - 1) return false
         revealGeneration++
-        val removedViews = mutableListOf<View>()
+        val removedEntries = mutableListOf<Entry>()
         while (stack.size - 1 > index) {
             val removed = stack.removeAt(stack.lastIndex)
             removed.screen.onDispose()
-            removedViews.add(removed.screen.rootView)
+            removedEntries.add(removed)
         }
-        val width = if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
-        removedViews.asReversed().forEach { view ->
+        val width = containerWidth()
+        removedEntries.asReversed().forEach { entry ->
+            val view = entry.screen.rootView
             blockSlidingTouches(view)
             view.animate().cancel()
-            view.animate()
-                .translationX(width.toFloat())
-                .setDuration(SLIDE_MS)
-                .setInterpolator(EASE_OUT_CUBIC)
-                .withEndAction { container.removeView(view) }
-                .start()
+            slideOut(view, entry.transition, width)
         }
         revealLower(RevealTrigger.BACK_FINISH_FLOW)
         return true
+    }
+
+    private fun containerWidth(): Int =
+        if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
+
+    private fun slideOut(view: View, transition: NavTransition, width: Int) {
+        view.animate()
+            .translationX(NavDirectionPolicy.slideExitOffsetPx(transition, width))
+            .setDuration(SLIDE_MS)
+            .setInterpolator(EASE_OUT_CUBIC)
+            .withEndAction { container.removeView(view) }
+            .start()
     }
 
     private fun revealLower(trigger: RevealTrigger) {
@@ -185,9 +200,7 @@ class ScreenRouter(private val container: FrameLayout) {
     fun disposeAll() {
         revealGeneration++
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Screen, Boolean>())
-        stack.forEach { entry ->
-            if (seen.add(entry.screen)) entry.screen.onDispose()
-        }
+        stack.forEach { entry -> if (seen.add(entry.screen)) entry.screen.onDispose() }
     }
 
     fun resetToBase(route: AppRoute, screen: Screen) {
@@ -216,9 +229,14 @@ class ScreenRouter(private val container: FrameLayout) {
 
     companion object {
         const val BASE_TAG = "__base__"
-        const val SLIDE_MS: Long = 260L
-        const val FADE_MS: Long = 200L
+        const val SLIDE_MS: Long = DesignTokens.NAV_SLIDE_DURATION_MS
+        const val FADE_MS: Long = DesignTokens.NAV_FADE_DURATION_MS
         private const val DESIGN_WIDTH_DP: Int = 390
-        private val EASE_OUT_CUBIC = PathInterpolator(0.215f, 0.61f, 0.355f, 1f)
+        private val EASE_OUT_CUBIC = PathInterpolator(
+            DesignTokens.NAV_EASE_X1,
+            DesignTokens.NAV_EASE_Y1,
+            DesignTokens.NAV_EASE_X2,
+            DesignTokens.NAV_EASE_Y2
+        )
     }
 }

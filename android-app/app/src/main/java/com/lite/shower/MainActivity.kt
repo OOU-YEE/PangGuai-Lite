@@ -30,6 +30,7 @@ import com.lite.shower.session.ShowerSessionController
 import com.lite.shower.ui.ScanActivity
 import com.lite.shower.ui.ScanMode
 import com.lite.shower.ui.nav.AppRoute
+import com.lite.shower.ui.nav.NavTransition
 import com.lite.shower.ui.nav.ScreenRouter
 import com.lite.shower.ui.nav.StageRouteMapper
 import com.lite.shower.ui.screens.CheckingScreen
@@ -335,7 +336,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun wireControlBar() {
         controlBarHost.bar.onStartClick = { onStartHotWater() }
-        controlBarHost.bar.onSwitchDevice = { openDevices() }
+        controlBarHost.bar.onSwitchDevice = { openDevices(NavTransition.SLIDE_LEFT) }
         controlBarHost.bar.onEndClick = { onEndHotWater() }
         controlBarHost.bar.onResultLeftClick = { onResultLeft() }
         controlBarHost.bar.onResultRightClick = { onResultRight() }
@@ -529,10 +530,10 @@ class MainActivity : AppCompatActivity() {
             deviceStore = deviceStore,
             hasToken = { hasToken },
             actions = HomeActions(
-                onOpenSettings = { openSettings() },
+                onOpenSettings = { openSettings(NavTransition.SLIDE_LEFT) },
                 onOpenPoints = { openPointsCenter() },
-                onOpenLogin = { openAccount() },
-                onOpenDevices = { openDevices() },
+                onOpenLogin = { openAccount(NavTransition.SLIDE_RIGHT) },
+                onOpenDevices = { openDevices(NavTransition.SLIDE_LEFT) },
                 onAddDeviceScan = { launchScan(ScanMode.ADD) },
                 onOpenOrders = { openOrderList() }
             ),
@@ -753,7 +754,8 @@ class MainActivity : AppCompatActivity() {
         router.push(
             if (mode == FlowMode.ADD_DEVICE) AppRoute.SN_INPUT_ADD else AppRoute.SN_INPUT_START,
             screen,
-            tag
+            tag,
+            transition = NavTransition.SLIDE_LEFT
         )
         screen.render(controller.state.value)
         renderChrome(controller.state.value)
@@ -997,8 +999,13 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun pushSecondary(route: AppRoute, tag: String, screen: Screen) {
-        router.push(route, screen, tag)
+    private fun pushSecondary(
+        route: AppRoute,
+        tag: String,
+        screen: Screen,
+        transition: NavTransition = NavTransition.SLIDE_LEFT
+    ) {
+        router.push(route, screen, tag, transition)
         screen.render(controller.state.value)
         renderChrome(controller.state.value)
     }
@@ -1015,7 +1022,7 @@ class MainActivity : AppCompatActivity() {
         renderChrome(controller.state.value)
     }
 
-    private fun openSettings() {
+    private fun openSettings(transition: NavTransition = NavTransition.SLIDE_LEFT) {
         if (router.topTag == TAG_SETTINGS) return
         pushSecondary(
             AppRoute.SETTINGS,
@@ -1031,13 +1038,14 @@ class MainActivity : AppCompatActivity() {
                 onOpenAbout = { openAbout() },
                 onBack = { finishFlowToTag(ScreenRouter.BASE_TAG) },
                 onAutoSignInChanged = { enabled -> if (enabled) scheduleAutoSignInIfNeeded() }
-            )
+            ),
+            transition = transition
         )
     }
 
-    private fun openAccount() {
+    private fun openAccount(transition: NavTransition = NavTransition.SLIDE_LEFT) {
         if (router.topTag == TAG_ACCOUNT) return
-        pushSecondary(AppRoute.ACCOUNT, TAG_ACCOUNT, buildAccountScreen())
+        pushSecondary(AppRoute.ACCOUNT, TAG_ACCOUNT, buildAccountScreen(), transition = transition)
     }
 
     private fun buildAccountScreen(): AccountScreen = AccountScreen(
@@ -1126,7 +1134,7 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun openDevices() {
+    private fun openDevices(transition: NavTransition = NavTransition.SLIDE_LEFT) {
         if (router.topTag == TAG_DEVICES) return
         val originTag = router.topTag ?: ScreenRouter.BASE_TAG
         pushSecondary(
@@ -1146,7 +1154,8 @@ class MainActivity : AppCompatActivity() {
                 },
                 onOpenDetail = { sn -> openDeviceDetail(sn) },
                 onToast = { toast(it) }
-            )
+            ),
+            transition = transition
         )
     }
 

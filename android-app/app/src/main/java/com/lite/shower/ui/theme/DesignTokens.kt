@@ -347,6 +347,15 @@ object DesignTokens {
     const val SPACING_SCAN_14: Int = 14
     const val SPACING_SCAN_16: Int = 16
     const val SPACING_SCAN_20: Int = 20
+
+    // ---- 导航动效（R5-A）----
+    const val NAV_SLIDE_DURATION_MS: Long = 260L
+    const val NAV_FADE_DURATION_MS: Long = 200L
+    const val NAV_EASE_X1: Float = 0.215f
+    const val NAV_EASE_Y1: Float = 0.61f
+    const val NAV_EASE_X2: Float = 0.355f
+    const val NAV_EASE_Y2: Float = 1f
+
 }
 
 fun Context.dp(value: Int): Int =

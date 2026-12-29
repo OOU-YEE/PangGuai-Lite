@@ -1,5 +1,7 @@
 package com.lite.shower.ui.shell
 
+import com.lite.shower.ui.theme.DesignTokens
+
 enum class ControlBarRevealAction { HIDE_CANCEL_RESET, FADE_IN, SHOW }
 
 /**
@@ -9,11 +11,11 @@ enum class ControlBarRevealAction { HIDE_CANCEL_RESET, FADE_IN, SHOW }
  * - 任意态 -> HIDDEN：取消进行中的淡入并复位 alpha=1，避免下次显示残留半透明。
  */
 object ControlBarRevealPolicy {
-    const val FADE_IN_DURATION_MS: Long = 200L
-    const val CURVE_X1: Float = 0.215f
-    const val CURVE_Y1: Float = 0.61f
-    const val CURVE_X2: Float = 0.355f
-    const val CURVE_Y2: Float = 1f
+    const val FADE_IN_DURATION_MS: Long = DesignTokens.NAV_FADE_DURATION_MS
+    const val CURVE_X1: Float = DesignTokens.NAV_EASE_X1
+    const val CURVE_Y1: Float = DesignTokens.NAV_EASE_Y1
+    const val CURVE_X2: Float = DesignTokens.NAV_EASE_X2
+    const val CURVE_Y2: Float = DesignTokens.NAV_EASE_Y2
 
     fun actionFor(previous: ShellBarMode?, next: ShellBarMode): ControlBarRevealAction = when {
         next == ShellBarMode.HIDDEN -> ControlBarRevealAction.HIDE_CANCEL_RESET
