@@ -24,12 +24,14 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.lite.shower.data.QiekjClient
 import com.lite.shower.ui.components.BasicIconType
+import com.lite.shower.ui.components.SafeAreaInsets
 import com.lite.shower.ui.components.TintedVectorImageView
 import com.lite.shower.ui.components.UiButtons
 import com.lite.shower.ui.components.UiCards
@@ -133,6 +135,11 @@ class ScanActivity : AppCompatActivity() {
         root = FrameLayout(this).apply {
             tag = "scan_root"
             bindPalette { p -> setBackgroundColor(p.darkBg) }
+        }
+        // T9：顶部与底部安全区统一由 root 消费（旧系统 insets=0，cutout 项仅 API≥30 纳入 → 零变化）；必须原样返回 insets。
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            v.setPadding(0, SafeAreaInsets.topPx(insets), 0, SafeAreaInsets.navBottomPx(insets))
+            insets
         }
         previewView = PreviewView(this).apply {
             tag = "scan_preview"

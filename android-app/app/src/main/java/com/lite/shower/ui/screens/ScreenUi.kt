@@ -9,7 +9,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.view.ViewCompat
 import androidx.core.widget.TextViewCompat
+import com.lite.shower.ui.components.SafeAreaInsets
 import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.ThemePalette
 import com.lite.shower.ui.theme.bindPalette
@@ -104,6 +106,22 @@ fun Context.buildPageScaffold(
             dp(24)
         )
     }
+    // T9：带底部主按钮的页面底部安全区补偿（旧系统 insets=0 → 零变化）；页面为动态 addView，
+    // 子 View 不会自动收到 insets 派发，必须在 attach 时主动 requestApplyInsets。
+    val padX = dp(DesignTokens.SPACING_PAGE_X)
+    val padTop = dp(12)
+    val padBottom = dp(24)
+    ViewCompat.setOnApplyWindowInsetsListener(bottomBar) { v, insets ->
+        v.setPadding(padX, padTop, padX, padBottom + SafeAreaInsets.navBottomPx(insets))
+        insets
+    }
+    bottomBar.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            ViewCompat.requestApplyInsets(v)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {}
+    })
     if (bottomButton != null) {
         val bottomLpHeight = if (this.resources.configuration.fontScale > 1f) {
             LinearLayout.LayoutParams.WRAP_CONTENT

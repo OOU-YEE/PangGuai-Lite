@@ -13,6 +13,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.view.ViewCompat
 import androidx.core.widget.TextViewCompat
 import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.ThemeManager
@@ -361,7 +362,7 @@ class ModalController(private val context: Context) {
             if (FixLogic.shouldUpdateScrimBounds(overlayView === ov, fullH, fullH)) {
                 // 精确对齐父容器中 dock_layer（底部轨道宿主）的顶缘；找不到时退回 778/844 比例
                 var dockTop = (fullH * (DesignTokens.OVERLAY_DESIGN_HEIGHT.toFloat() / DesignTokens.PHONE_DESIGN_HEIGHT)).toInt()
-                findTrackTopInParent(parent)?.let { trackTopInOv -> if (trackTopInOv > 0) dockTop = trackTopInOv }
+                findTrackTopInOverlay(parent, ov)?.let { trackTopInOv -> if (trackTopInOv > 0) dockTop = trackTopInOv }
                 (centerBox.layoutParams as FrameLayout.LayoutParams).height = dockTop.coerceIn(1, fullH)
                 centerBox.layoutParams = centerBox.layoutParams
                 val availW = if (ov.width > 0) ov.width else context.resources.displayMetrics.widthPixels
@@ -382,15 +383,20 @@ class ModalController(private val context: Context) {
         shell.post(updateScrimBounds)
     }
 
-    private fun findTrackTopInParent(parent: ViewGroup): Int? {
+    /**
+     * 返回底部轨道顶缘相对 overlay 自身窗口坐标的 y 值。
+     * T9：rootFrame 加 top padding 后 overlay 不再与 parent 同起点，基准必须取 overlay 自身
+     * getLocationInWindow，否则 centerBox 高度会多出 topSafe；旧系统 padding=0 时与旧口径等价。
+     */
+    private fun findTrackTopInOverlay(parent: ViewGroup, overlay: View): Int? {
+        val ovLoc = IntArray(2)
+        overlay.getLocationInWindow(ovLoc)
         for (i in 0 until parent.childCount) {
             val child = parent.getChildAt(i)
             if (child is com.lite.shower.ui.components.ControlBarView) {
                 val loc = IntArray(2)
                 child.getLocationInWindow(loc)
-                val pLoc = IntArray(2)
-                parent.getLocationInWindow(pLoc)
-                return (loc[1] - pLoc[1]) + child.trackView.top
+                return (loc[1] - ovLoc[1]) + child.trackView.top
             }
             if (child.tag == "dock_layer" && child is ViewGroup) {
                 for (j in 0 until child.childCount) {
@@ -398,9 +404,7 @@ class ModalController(private val context: Context) {
                     if (sub is com.lite.shower.ui.components.ControlBarView) {
                         val loc = IntArray(2)
                         sub.getLocationInWindow(loc)
-                        val pLoc = IntArray(2)
-                        parent.getLocationInWindow(pLoc)
-                        return (loc[1] - pLoc[1]) + sub.trackView.top
+                        return (loc[1] - ovLoc[1]) + sub.trackView.top
                     }
                 }
             }
@@ -448,6 +452,11 @@ class ModalController(private val context: Context) {
         val fullScreenContainer = FrameLayout(context).apply {
             setPadding(padH, 0, padH, 0)
             bindPalette { p -> background = ColorDrawable(p.scrim) }
+        }
+        // T9：Dialog 独立 Window 同样按系统实际下发 insets 避让；insets=0 时与原布局一致。
+        ViewCompat.setOnApplyWindowInsetsListener(fullScreenContainer) { v, insets ->
+            v.setPadding(padH, SafeAreaInsets.topPx(insets), padH, SafeAreaInsets.navBottomPx(insets))
+            insets
         }
         val dialogScroll = android.widget.ScrollView(context).apply {
             isFillViewport = true

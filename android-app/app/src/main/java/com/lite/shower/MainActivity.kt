@@ -14,6 +14,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -29,6 +30,7 @@ import com.lite.shower.session.SessionState
 import com.lite.shower.session.ShowerSessionController
 import com.lite.shower.ui.ScanActivity
 import com.lite.shower.ui.ScanMode
+import com.lite.shower.ui.components.SafeAreaInsets
 import com.lite.shower.ui.nav.AppRoute
 import com.lite.shower.ui.nav.DragSession
 import com.lite.shower.ui.nav.NavDragDirection
@@ -219,6 +221,12 @@ class MainActivity : AppCompatActivity() {
         rootFrame = FrameLayout(this).apply {
             tag = "root_frame"
             bindPalette { p -> setBackgroundColor(p.pageBg) }
+        }
+        // T9：Android 15+ 强制 edge-to-edge 下由根容器消费顶部安全区（statusBars ∪ displayCutout）；
+        // 旧系统/API<30 派发 0 且 cutout 项按 API≥30 门控 → padding 为 0，布局零变化。必须原样返回 insets。
+        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
+            v.setPadding(0, SafeAreaInsets.topPx(insets), 0, 0)
+            insets
         }
         screenContainer = NavSwipeContainer(
             context = this,
