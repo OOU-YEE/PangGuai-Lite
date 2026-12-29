@@ -27,7 +27,7 @@
 - **设计系统单一数据源**：颜色 / 圆角 / 尺寸 / 字号集中在 `DesignTokens` + `ThemePalette`，业务页面零硬编码样式；公共组件（按钮 / 卡片 / 弹窗外壳 / 控制栏 / 积分组件）先行，页面只做组合
 - **网络**：OkHttp 共享客户端，读路径白名单 + 写路径精确审批，Token 经 Android KeyStore 加密持久化、不回显明文
 - **本地计时**：`SystemClock.elapsedRealtime()` 基准，跨页面 / 进程恢复重算，不依赖服务端字段
-- **工程纪律**：关键文件 SHA-256 冻结基线、每轮 clean 五连门禁（stop / clean / assemble / lint / test）、JVM 单测 **129 项**、每轮变更附模拟器走查截图 + XML 证据与真机实证记录（见 `docs/`）
+- **工程纪律**：关键文件 SHA-256 冻结基线、每轮 clean 五连门禁（stop / clean / assemble / lint / test）、JVM 单测 **247 项**、每轮变更附模拟器走查与真机实证记录
 
 ## 构建
 
@@ -52,16 +52,12 @@ adb install -r android-app\app\build\outputs\apk\debug\app-debug.apk
 | 路径 | 说明 |
 | --- | --- |
 | `android-app/` | 客户端源码（main 纯生产代码；debug 源集含模拟器走查用 fake 网关，不进 release） |
-| `docs/` | 设计系统对照表、各阶段交接单 / 施工报告 / 复审结论、走查证据（截图 + XML + 门禁日志） |
-| `analysis/` | 原 App 扫码至淋浴启动调用链静态分析报告 |
-| `tools/` | 早期 Node.js 只读预检脚本 |
 | `local-artifacts/` | 原 APK 样本与反编译产物（`.gitignore` 不入库） |
 
 ## 验证状态
 
 - 主链路（登录 → 加设备 → 预检 → 确认启动 → 出水 → 远程结束 → 订单 → 签到）已在真机实证
 - 积分抵扣真实扣款、紧急停水分支：模拟器验证通过，真机验证前列为实验功能
-- 已知限制与排查队列见各阶段报告（`docs/android-phase5-*.md`）
 
 ## 免责声明
 
