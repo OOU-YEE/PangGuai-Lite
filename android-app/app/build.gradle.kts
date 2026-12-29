@@ -34,8 +34,8 @@ android {
         applicationId = "com.lite.shower"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.2"
+        versionCode = 3
+        versionName = "0.1.3"
 
         buildConfigField("String", "API_SECRET", "\"${secrets.first}\"")
         buildConfigField("String", "LOCATION_SECRET", "\"${secrets.second}\"")
