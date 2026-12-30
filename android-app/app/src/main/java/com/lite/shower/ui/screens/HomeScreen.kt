@@ -7,14 +7,20 @@ import android.widget.TextView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import com.lite.shower.data.CouponDataSource
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.OrdersDataSource
 import com.lite.shower.data.PointsRepository
+import com.lite.shower.data.QiekjClient
+import com.lite.shower.data.QiekjCouponDataSource
 import com.lite.shower.data.QiekjOrdersDataSource
 import com.lite.shower.data.QiekjPointsDataSource
 import com.lite.shower.data.SavedDevice
 import com.lite.shower.session.SessionState
 import com.lite.shower.ui.components.BasicIconType
+import com.lite.shower.ui.components.CouponTileSpec
+import com.lite.shower.ui.components.CouponTileView
+import com.lite.shower.ui.components.CouponWidgets
 import com.lite.shower.ui.components.HomeTileView
 import com.lite.shower.ui.components.HomeTiles
 import com.lite.shower.ui.components.PageHeaders
@@ -35,7 +41,8 @@ data class HomeActions(
     val onOpenLogin: () -> Unit,
     val onOpenDevices: () -> Unit,
     val onAddDeviceScan: () -> Unit,
-    val onOpenOrders: () -> Unit = {}
+    val onOpenOrders: () -> Unit = {},
+    val onOpenCoupons: () -> Unit = {}
 )
 
 /**
@@ -51,7 +58,8 @@ class HomeScreen(
     private val scope: CoroutineScope? = null,
     private val ordersSource: OrdersDataSource? = null,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
-    private val pointsRepository: PointsRepository? = null
+    private val pointsRepository: PointsRepository? = null,
+    private val couponSource: CouponDataSource? = null
 ) : Screen {
     override val rootView: FrameLayout = FrameLayout(context).apply {
         tag = "home_screen"
@@ -77,6 +85,35 @@ class HomeScreen(
         )
     }
     private val homeOrders: HomeOrdersSnapshot get() = ordersController.homeOrders
+    private val couponSourceProvider: () -> CouponDataSource = {
+        CouponDataSource.debugOverride() ?: couponSource ?: QiekjCouponDataSource(tokenProvider)
+    }
+    private val couponIdentityClient: QiekjClient by lazy { QiekjClient() }
+    private val couponController by lazy {
+        HomeCouponFetchController(
+            scopeProvider = { effectiveScope },
+            hasDefaultDevice = { deviceStore.defaultDevice() != null },
+            deviceProvider = { deviceStore.defaultDevice() },
+            tokenProvider = { tokenProvider() },
+            nowMsProvider = { nowMsProvider() },
+            sourceProvider = { couponSourceProvider() },
+            disposedProvider = { disposed },
+            initialLoggedIn = hasToken(),
+            onChanged = { applyHomeCouponsToViews() },
+            identityResolver = { goodsId, token ->
+                couponIdentityClient.couponIdentity(goodsId, tokenOverride = token)
+            },
+            onIdentityResolved = { sn, identity ->
+                deviceStore.updateCouponIdentity(
+                    sn = sn,
+                    orgId = identity.orgId,
+                    categoryCode = identity.categoryCode,
+                    goodsId = identity.goodsId
+                )
+            }
+        )
+    }
+    private var couponTileView: CouponTileView? = null
     private var lastUsedView: TextView? = null
     private var ordersTileView: HomeTileView? = null
     private var pointsTileView: HomeTileView? = null
@@ -101,6 +138,7 @@ class HomeScreen(
     override fun onRefresh() {
         refreshOrders(force = true)
         refreshHomePoints(force = true)
+        refreshHomeCoupons(force = true)
     }
 
     override fun onDispose() {
@@ -120,6 +158,9 @@ class HomeScreen(
             device?.skuLabel.orEmpty(),
             device?.referencePrice.orEmpty(),
             device?.payment.orEmpty(),
+            device?.orgId.orEmpty(),
+            device?.goodsId.orEmpty(),
+            device?.categoryCode.orEmpty(),
             hasToken().toString(),
             state.noticeMessage,
             context.resources.configuration.fontScale.toString()
@@ -133,6 +174,8 @@ class HomeScreen(
         refreshOrders(force = keyChanged)
         applyHomePointsModel(homePointsTileModel(effectivePointsRepo.snapshot.copy(loggedIn = hasToken())))
         refreshHomePoints(force = keyChanged)
+        applyHomeCouponsToViews()
+        refreshHomeCoupons(force = keyChanged)
     }
 
     private fun attachPointsListener() {
@@ -203,6 +246,24 @@ class HomeScreen(
         ordersController.refreshOrders(force)
     }
 
+    private fun refreshHomeCoupons(force: Boolean = false) {
+        couponController.refreshCoupons(force)
+    }
+
+    private fun homeCouponSpec(snap: HomeCouponSnapshot): CouponTileSpec {
+        val m = CouponLogic.tileModel(snap.loggedIn, snap.loading, snap.result)
+        val onClick: (() -> Unit)? = when (m.action) {
+            CouponTileAction.OPEN_CENTER -> ({ actions.onOpenCoupons() })
+            CouponTileAction.RETRY -> ({ refreshHomeCoupons(force = true) })
+            CouponTileAction.NONE -> null
+        }
+        return CouponTileSpec(m.state, m.numberText, m.subText, m.linkText, onClick)
+    }
+
+    private fun applyHomeCouponsToViews() {
+        couponTileView?.bindSpec(homeCouponSpec(couponController.homeCoupon))
+    }
+
     private fun applyHomeOrdersToViews() {
         lastUsedView?.text = OrdersLogic.lastUsedLine(homeOrders)
         val tile = ordersTileView ?: return
@@ -218,6 +279,7 @@ class HomeScreen(
     }
 
     private fun rebuild(device: SavedDevice?, noticeMessage: String) {
+        couponTileView = null
         rootView.removeAllViews()
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -338,6 +400,23 @@ class HomeScreen(
         tileRow.tag = "home_tile_row"
         content.addView(tileRow, context.uiVlp(14))
         applyHomeOrdersToViews()
+
+        val couponRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            tag = "home_coupon_row"
+        }
+        val cTile = CouponWidgets.tile(context, homeCouponSpec(couponController.homeCoupon))
+        cTile.tag = "home_coupon_tile"
+        couponTileView = cTile
+        couponRow.addView(
+            cTile,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dp(DesignTokens.HOME_TILE_GAP)
+            }
+        )
+        couponRow.addView(View(context), LinearLayout.LayoutParams(0, 0, 1f))
+        content.addView(couponRow, context.uiVlp(DesignTokens.HOME_TILE_GAP))
+        applyHomeCouponsToViews()
 
         if (noticeMessage.isNotBlank()) {
             context.addNoticeBlock(content, UiNoticeTone.NEUTRAL, noticeMessage, 14)

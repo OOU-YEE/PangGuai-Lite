@@ -1,5 +1,6 @@
 package com.lite.shower.session
 
+import com.lite.shower.data.CouponSelection
 import com.lite.shower.data.PrecheckResult
 import com.lite.shower.data.QiekjClient
 
@@ -18,7 +19,8 @@ interface ShowerNetworkGateway {
         lat: Double,
         lng: Double,
         onLog: (String) -> Unit,
-        useIntegral: Boolean = false
+        useIntegral: Boolean = false,
+        selectedCoupon: CouponSelection? = null
     ): Pair<Boolean, String>
 
     suspend fun pollMsgSync(msgId: String, onAttempt: (Int, Boolean, String) -> Unit): Boolean
@@ -45,9 +47,10 @@ class QiekjNetworkGateway(private val client: QiekjClient) : ShowerNetworkGatewa
         lat: Double,
         lng: Double,
         onLog: (String) -> Unit,
-        useIntegral: Boolean
+        useIntegral: Boolean,
+        selectedCoupon: CouponSelection?
     ): Pair<Boolean, String> {
-        return client.unlockOnce(pre, skuId, lat, lng, onLog, useIntegral)
+        return client.unlockOnce(pre, skuId, lat, lng, onLog, useIntegral, selectedCoupon)
     }
 
     override suspend fun pollMsgSync(msgId: String, onAttempt: (Int, Boolean, String) -> Unit): Boolean {

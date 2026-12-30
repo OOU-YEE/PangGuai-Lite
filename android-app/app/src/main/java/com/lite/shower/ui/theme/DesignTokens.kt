@@ -369,6 +369,29 @@ object DesignTokens {
     const val NAV_DRAG_PARALLAX: Float = 0.25f
     const val NAV_DRAG_SETTLE_MIN_MS: Long = 80L
 
+    // ---- T7 优惠券（P3）— 仅尺寸/字号，无颜色 Token ----
+    const val COUPON_ROW_TITLE_TEXT_SIZE: Float = 14f
+    const val COUPON_ROW_TITLE_LINE_HEIGHT: Float = 20f
+    const val COUPON_ROW_LINE_GAP: Int = 2
+    const val COUPON_ROW_LINK_GAP: Int = 10
+    const val COUPON_ITEM_PADDING: Int = 16
+    const val COUPON_ITEM_FACE_TEXT_SIZE: Float = 22f
+    const val COUPON_ITEM_FACE_LINE_HEIGHT: Float = 28f
+    const val COUPON_ITEM_FACE_NOTE_GAP: Int = 4
+    const val COUPON_ITEM_FACE_TO_INFO_GAP: Int = 12
+    const val COUPON_ITEM_TITLE_TEXT_SIZE: Float = 14f
+    const val COUPON_ITEM_TITLE_LINE_HEIGHT: Float = 20f
+    const val COUPON_ITEM_LINE_GAP: Int = 2
+    const val COUPON_ITEM_LIST_GAP: Int = 12
+    const val COUPON_RADIO_SIZE: Int = 20
+    const val COUPON_RADIO_STROKE_WIDTH: Float = 1.5f
+    const val COUPON_RADIO_GAP: Int = 10
+    const val COUPON_RADIO_CHECK_SIZE: Int = 14
+    const val COUPON_SELECTOR_OPTION_MIN_HEIGHT: Int = 56
+    const val COUPON_SELECTOR_OPTION_PADDING: Int = 16
+    const val COUPON_SELECTOR_OPTION_GAP: Int = 12
+    const val COUPON_SELECTOR_LIST_MAX_HEIGHT: Int = 340
+
 }
 
 fun Context.dp(value: Int): Int =

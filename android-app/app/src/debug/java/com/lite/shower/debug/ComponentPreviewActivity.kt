@@ -15,10 +15,21 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.view.isGone
+import androidx.core.view.isVisible
 import androidx.core.widget.TextViewCompat
+import com.lite.shower.data.CouponFetchResult
+import com.lite.shower.data.CouponPolicy
 import com.lite.shower.ui.components.AppDialogs
 import com.lite.shower.ui.components.BackButtonView
 import com.lite.shower.ui.components.BasicIconType
+import com.lite.shower.ui.components.CouponItemMode
+import com.lite.shower.ui.components.CouponItemView
+import com.lite.shower.ui.components.CouponRadioView
+import com.lite.shower.ui.components.CouponRowView
+import com.lite.shower.ui.components.CouponTileSpec
+import com.lite.shower.ui.components.CouponTileView
+import com.lite.shower.ui.components.CouponWidgets
 import com.lite.shower.ui.components.BtnState
 import com.lite.shower.ui.components.BtnCapsuleType
 import com.lite.shower.ui.components.UiBtnCapsuleView
@@ -55,6 +66,7 @@ import com.lite.shower.ui.components.UiCards
 import com.lite.shower.ui.components.UiInputView
 import com.lite.shower.ui.components.UiInputs
 import com.lite.shower.ui.components.UiNoticeBlockView
+import com.lite.shower.ui.screens.CouponLogic
 import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.InkDarkPalette
 import com.lite.shower.ui.theme.ThemeManager
@@ -73,6 +85,14 @@ class ComponentPreviewActivity : AppCompatActivity() {
     private val logTag = "Phase1ACheck"
     private val logTag1B = "Phase1BCheck"
     private val logTagPoints = "PointsCheck"
+    private val logTagCoupon = "CouponCheck"
+    private val couponTiles = mutableListOf<CouponTileView>()
+    private val couponRows = mutableListOf<CouponRowView>()
+    private val couponItems = mutableListOf<CouponItemView>()
+    private var couponSelectorShell: ModalShellView? = null
+    private var couponSelectorEchoShell: ModalShellView? = null
+    private var couponSectionBox: LinearLayout? = null
+    private var d2PointsDeductRequested: Boolean = false
     private val btnInstances = mutableListOf<UiBtnView>()
     private val demoExtraButtons = mutableListOf<AppCompatTextView>()
     private val smallBtnInstances = mutableListOf<UiBtnSmallView>()
@@ -165,7 +185,9 @@ class ComponentPreviewActivity : AppCompatActivity() {
             "d2" -> {
                 val v = SampleScreens.D2SampleView(this)
                 d2SampleRef = v
-                if (intent.getBooleanExtra("pointsDeduct", false)) {
+                // debug 自检：记录命令行 --ez 请求的积分开关，供 runSampleSelfChecks 校验是否真正注入
+                d2PointsDeductRequested = intent.getBooleanExtra("pointsDeduct", false)
+                if (d2PointsDeductRequested) {
                     v.pointsSpec = PointsDeductSpec(
                         mode = PointsDeductMode.DEFAULT_OFF,
                         integralTotalText = "1,280",
@@ -207,6 +229,8 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 } else {
                     check("home_idle_bar_present", h != null && h.barView.mode == ControlBarMode.IDLE && h.barView.visibility == View.VISIBLE, "mode=${h?.barView?.mode}")
                     check("home_device_card_present", h?.let { findByTag(it, "home_device_card") } != null, "设备信息卡在")
+                    val couponTile = h?.let { findByTag(it, "sample_home_coupon_tile") }
+                    check("home_coupon_tile_present", couponTile != null && pxToDp(couponTile.width.toFloat()) == DesignTokens.HOME_TILE_WIDTH, "w=${couponTile?.width?.let { pxToDp(it.toFloat()) }}dp")
                 }
                 val ellipsized = allTextViews(h).filter { ellipsized(it) }.map { it.text.toString() }
                 check("sample_no_ellipsis", ellipsized.isEmpty(), "fontScale=$fontScale,ellipsized=${ellipsized.size}${ellipsized.joinToString("/")}")
@@ -232,12 +256,29 @@ class ComponentPreviewActivity : AppCompatActivity() {
             "d2" -> {
                 val d = d2SampleRef
                 val shell = d?.modal?.shellView
+                val requestedPoints = d2PointsDeductRequested
+                val deductEnabled = d?.deductEnabledForSample == true
+                val contextLine = "deductEnabledForSample=$deductEnabled,pointsSpec=${d?.pointsSpec != null},pointsDeductRequested=$requestedPoints"
+                Log.i(logTag1B, "D2_SAMPLE_POINTS_CONTEXT $contextLine")
+                Log.i(logTag, "D2_SAMPLE_POINTS_CONTEXT $contextLine")
+                check(
+                    "d2_points_deduct_requested_state",
+                    !(requestedPoints && !deductEnabled),
+                    contextLine + if (requestedPoints && !deductEnabled) " 请求开启积分但未注入" else ""
+                )
                 check("d2_overlay_showing", d != null && d.modal.isShowing() && shell != null, "activeKind=${d?.modal?.activeKind}")
+                var pointsPresentExecuted = false
+                var pointsIdxInSlots = -1
                 if (d != null && shell != null && d.modal.overlayView != null) {
                     check("d2_shell_width_pad", shell.paddingLeft.let { pxToDp(it.toFloat()) } == 20, "pad=${shell.paddingLeft.let { pxToDp(it.toFloat()) }}dp,w=${shell.width.let { pxToDp(it.toFloat()) }}dp")
                     val joined = allTextIn(shell).joinToString("\n")
                     check("d2_contains_sn_sku_coord_method", joined.contains(SampleScreens.DEMO_SN) && joined.contains(SampleScreens.DEMO_SKU) && joined.contains("31.23042") && joined.contains("121.47370") && joined.contains("method=15") && joined.contains("非封顶价"), "完整SN+SKU+5位坐标+method=15+非封顶价")
-                    if (d.deductEnabledForSample) {
+                    val slotContainer = shell.slotContainer
+                    for (i in 0 until slotContainer.childCount) {
+                        if (slotContainer.getChildAt(i) is PointsDeductRowView) pointsIdxInSlots = i
+                    }
+                    if (deductEnabled) {
+                        pointsPresentExecuted = true
                         check("d2_points_deduct_present", joined.contains("积分抵扣") && joined.contains("可用积分 1,280") && joined.contains("抵扣金额以结算为准"), "含抵扣行且不承诺具体抵扣金额")
                     }
                     val barIndex = findAncestorIndex(d.rootFrame, d.barView)
@@ -253,6 +294,40 @@ class ComponentPreviewActivity : AppCompatActivity() {
                     d.barView.getLocationInWindow(barLoc)
                     val scrimBottom = scrimLoc[1] + ovH
                     check("d2_overlay_778_uncover_track", ovH in 1..expectedMaxH && kotlin.math.abs(scrimBottom - barLoc[1]) <= dp(6), "overlayH=$ovH,scrimBottom=$scrimBottom,trackTop=${barLoc[1]}")
+                    val couponRow = findByTag(shell, "sample_d2_coupon_row") as? CouponRowView
+                    check("d2_coupon_row_present", couponRow != null, "sample_d2_coupon_row=${couponRow != null}")
+                    if (couponRow != null) {
+                        val couponIdx = slotContainer.indexOfChild(couponRow)
+                        val pointsIdx = pointsIdxInSlots
+                        val buttonsIdx = shell.childCount - 1
+                        val slotIdx = shell.indexOfChild(slotContainer)
+                        val orderPass = if (deductEnabled) {
+                            pointsIdx in 0 until couponIdx && couponIdx < slotContainer.childCount
+                        } else {
+                            pointsIdx == -1 && couponIdx > 0 && couponIdx < slotContainer.childCount
+                        }
+                        val pointsMissing = deductEnabled && (pointsIdx < 0 || !pointsPresentExecuted)
+                        check(
+                            "d2_coupon_row_below_points",
+                            orderPass && couponIdx < slotContainer.childCount && slotIdx < buttonsIdx && !pointsMissing,
+                            "pointsIdx=$pointsIdx,couponIdx=$couponIdx,slotCount=${slotContainer.childCount},slotIdx=$slotIdx,buttonsIdx=$buttonsIdx" + if (pointsMissing) " 请求开启积分但未注入" else ""
+                        )
+                        check(
+                            "d2_coupon_row_texts",
+                            couponRow.subtitleView.text.toString() == "2 张可用" &&
+                                couponRow.hintView.text.toString() == "默认不使用 · 优惠金额以结算为准" &&
+                                couponRow.linkView.text.toString() == "去选择 ›" && couponRow.isClickable,
+                            "sub=${couponRow.subtitleView.text},hint=${couponRow.hintView.text},link=${couponRow.linkView.text}"
+                        )
+                    }
+                }
+                if (deductEnabled) {
+                    val pointsInjected = pointsPresentExecuted && pointsIdxInSlots >= 0
+                    check(
+                        "d2_points_row_injected",
+                        pointsInjected,
+                        "pointsIdx=$pointsIdxInSlots,pointsPresentChecked=$pointsPresentExecuted" + if (!pointsInjected) " 请求开启积分但未注入" else ""
+                    )
                 }
                 val ellipsized = allTextViews(d).filter { ellipsized(it) }.map { it.text.toString() }
                 check("sample_no_ellipsis", ellipsized.isEmpty(), "fontScale=$fontScale,ellipsized=${ellipsized.size}${ellipsized.joinToString("/")}")
@@ -267,6 +342,17 @@ class ComponentPreviewActivity : AppCompatActivity() {
         val line = "SAMPLE_SELF_CHECK=${if (allPass) "PASS" else "FAIL"} sample=$sample palette=${ThemeManager.current.id} :: ${checks.joinToString("; ")}"
         Log.i(logTag1B, line)
         Log.i(logTag, line)
+    }
+
+    private fun findFirstRadio(root: View?): CouponRadioView? {
+        if (root == null) return null
+        if (root is CouponRadioView) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findFirstRadio(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun findByTag(root: View, tagValue: Any): View? {
@@ -320,6 +406,13 @@ class ComponentPreviewActivity : AppCompatActivity() {
         detailRows.clear()
         deductRows.clear()
         switches.clear()
+        couponTiles.clear()
+        couponRows.clear()
+        couponItems.clear()
+        couponSelectorShell = null
+        couponSelectorEchoShell = null
+        couponSectionBox = null
+        d2PointsDeductRequested = false
         accentDefaultProbe = null
         d2WithPointsShell = null
         d2NullPointsShell = null
@@ -362,6 +455,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
         if (section == "inputs" || section == "all") buildInputsSection(root)
         if (section == "business" || section == "all") buildBusinessSection(root)
         if (section == "points" || section == "all") buildPointsSection(root)
+        if (section == "coupon" || section == "all") buildCouponSection(root)
         if (section == "home_tile") buildHomeTileSection(root)
 
         scroll.postDelayed({ runSelfChecks() }, 450)
@@ -573,6 +667,93 @@ class ComponentPreviewActivity : AppCompatActivity() {
         }
         root.addView(d2With, lpTop(12))
         d2With.findAccentNoteText()?.let { noteBlocksForFontScale.add(it) }
+    }
+
+    private fun buildCouponSection(root: LinearLayout) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        couponSectionBox = box
+        root.addView(box, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val groups = FakeCouponData.sampleGroups()
+        val avail = CouponPolicy.availableItems(groups)
+
+        addGroupTitle(box, "CouponTile 6 状态（172 宽，最小高 172，整卡点击）")
+        val models = listOf(
+            CouponLogic.tileModel(true, true, null),
+            CouponLogic.tileModel(true, false, CouponFetchResult.Success(groups)),
+            CouponLogic.tileModel(true, false, CouponFetchResult.Success(emptyList())),
+            CouponLogic.tileModel(false, false, null),
+            CouponLogic.tileModel(true, false, CouponFetchResult.Failure("样例失败")),
+            CouponLogic.tileModel(true, false, CouponFetchResult.MissingIdentity(listOf("orgId")))
+        )
+        models.chunked(2).forEachIndexed { rowIdx, chunk ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            chunk.forEachIndexed { i, m ->
+                val tile = CouponWidgets.tile(
+                    this,
+                    CouponTileSpec(
+                        state = m.state,
+                        numberText = m.numberText,
+                        subText = m.subText,
+                        linkText = m.linkText,
+                        onClick = when (m.action) {
+                            com.lite.shower.ui.screens.CouponTileAction.NONE -> null
+                            else -> ({ Log.i(logTagCoupon, "COUPON_TILE_CLICK state=${m.state}") })
+                        }
+                    )
+                ).apply { tag = "coupon_tile_${m.state}" }
+                couponTiles.add(tile)
+                row.addView(tile, LinearLayout.LayoutParams(dp(DesignTokens.HOME_TILE_WIDTH), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (i > 0) marginStart = dp(DesignTokens.HOME_TILE_GAP)
+                })
+            }
+            box.addView(row, lpTop(if (rowIdx == 0) 8 else 10))
+        }
+
+        addGroupTitle(box, "CouponRow 3 变体（318 宽，最小高 84）")
+        val rowVariants = listOf(
+            "unselected" to CouponLogic.d2RowSpec(true, avail, null, onClick = { Log.i(logTagCoupon, "COUPON_ROW_CLICK variant=unselected") }),
+            "selected" to CouponLogic.d2RowSpec(true, avail, avail[0], onClick = { Log.i(logTagCoupon, "COUPON_ROW_CLICK variant=selected") }),
+            "none" to CouponLogic.d2RowSpec(false, emptyList(), null, onClick = null)
+        )
+        rowVariants.forEach { (name, spec) ->
+            val row = CouponWidgets.row(this, spec).apply { tag = "coupon_row_$name" }
+            couponRows.add(row)
+            box.addView(row, lpTop(8))
+        }
+
+        addGroupTitle(box, "CouponItem 变体（展示可用 / 折扣 / 不可用 + 可选未选 / 已选）")
+        val itemVariants = listOf(
+            "display_available" to CouponLogic.itemSpec(avail[0], mode = CouponItemMode.DISPLAY),
+            "display_discount" to CouponLogic.itemSpec(avail[1], mode = CouponItemMode.DISPLAY),
+            "display_unavailable" to CouponLogic.itemSpec(groups[1].items[0], mode = CouponItemMode.DISPLAY),
+            "select_unselected" to CouponLogic.itemSpec(avail[0], mode = CouponItemMode.SELECTABLE, selected = false, onClick = { Log.i(logTagCoupon, "COUPON_ITEM_CLICK variant=select_unselected") }),
+            "select_selected" to CouponLogic.itemSpec(avail[1], mode = CouponItemMode.SELECTABLE, selected = true, onClick = { Log.i(logTagCoupon, "COUPON_ITEM_CLICK variant=select_selected") })
+        )
+        itemVariants.forEach { (name, spec) ->
+            val item = CouponWidgets.item(this, spec).apply { tag = "coupon_item_$name" }
+            couponItems.add(item)
+            box.addView(item, lpTop(8))
+        }
+
+        addGroupTitle(box, "CouponWidgets.selector（38A 选券层 ModalShell，默认不使用选中）")
+        val selector = CouponWidgets.selector(
+            this,
+            CouponLogic.selectorSpec(avail, null),
+            onCancel = { Log.i(logTagCoupon, "COUPON_SELECTOR_CANCEL") },
+            onConfirm = { idx -> Log.i(logTagCoupon, "COUPON_SELECTOR_CONFIRM index=${idx ?: "none"}") }
+        )
+        couponSelectorShell = selector
+        // 38B 回显自检用（不加入布局）：selectedIndex=1 时 opt1 圆标应 VISIBLE、none 与 opt0 应 GONE
+        couponSelectorEchoShell = CouponWidgets.selector(
+            this,
+            CouponLogic.selectorSpec(avail, avail.getOrNull(1)),
+            onCancel = {},
+            onConfirm = {}
+        )
+        val holder = FrameLayout(this).apply { bindPalette { p -> setBackgroundColor(p.pageBg) } }
+        holder.addView(selector, FrameLayout.LayoutParams(dp(DesignTokens.MODAL_WIDTH), FrameLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(holder, lpTop(12))
     }
 
     private fun buildOverviewSection(root: LinearLayout) {
@@ -934,7 +1115,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
             }
             val d1 = modalShells.firstOrNull { it.titleView.text.toString().contains("滑块") }
             if (d1 != null || sectionIsAllOrBusiness()) {
-                bCheck("d1_shell_no_close_button", d1 != null && d1.closeButton.visibility == View.GONE, "D1无关闭叉预留")
+                bCheck("d1_shell_no_close_button", d1 != null && d1.closeButton.isGone, "D1无关闭叉预留")
             }
         }
         run {
@@ -1173,6 +1354,143 @@ class ComponentPreviewActivity : AppCompatActivity() {
             Log.i(logTagPoints, "POINTS_SELF_CHECK_ALL=PASS palette=${ThemeManager.current.id} ellipsized=0 :: ${pChecks.joinToString("; ")}")
         } else {
             Log.i(logTagPoints, "POINTS_SELF_CHECK_ALL=${if (allPoints) "PARTIAL_BASELINE_FAIL" else "FAIL"} palette=${ThemeManager.current.id} :: ${pChecks.joinToString("; ")}")
+        }
+
+        // ---- 优惠券专项自检（CouponCheck）----
+        val cChecks = mutableListOf<String>()
+        var cPass = true
+        fun cCheck(name: String, pass: Boolean, detail: String) {
+            if (!pass) cPass = false
+            cChecks.add("$name=${if (pass) "PASS" else "FAIL"}($detail)")
+        }
+        if (couponTiles.isNotEmpty() || couponRows.isNotEmpty() || couponItems.isNotEmpty() || couponSelectorShell != null) {
+            cCheck(
+                "coupon_tile_geometry",
+                couponTiles.size == 6 && couponTiles.all {
+                    pxToDp(it.width.toFloat()) == DesignTokens.HOME_TILE_WIDTH && pxToDp(it.height.toFloat()) >= DesignTokens.HOME_TILE_MIN_HEIGHT
+                },
+                "count=${couponTiles.size},ws=${couponTiles.map { pxToDp(it.width.toFloat()) }},hs=${couponTiles.map { pxToDp(it.height.toFloat()) }}"
+            )
+            val expectedTileTexts = listOf(
+                Triple("—", "加载中…", "查看明细 ›"),
+                Triple("2", "张可用", "查看明细 ›"),
+                Triple("0", "暂无可用优惠券", "查看明细 ›"),
+                Triple("—", "登录后查看", "查看明细 ›"),
+                Triple("—", "暂不可用 · 点击重试", null),
+                Triple("—", "暂无可用优惠券", null)
+            )
+            val tileTextsOk = couponTiles.size == 6 && couponTiles.mapIndexed { i, t ->
+                val exp = expectedTileTexts[i]
+                val linkOk = if (exp.third == null) {
+                    t.linkView.isGone && t.bottomSlot.isGone
+                } else {
+                    t.linkView.isVisible && t.linkView.text.toString() == exp.third
+                }
+                t.numberView.text.toString() == exp.first && t.subTextView.text.toString() == exp.second && linkOk
+            }.all { it }
+            val failedTile = couponTiles.getOrNull(4)
+            val missingTile = couponTiles.getOrNull(5)
+            cCheck(
+                "coupon_tile_texts",
+                tileTextsOk && failedTile?.isClickable == true && missingTile?.isClickable == false,
+                "tileTextsOk=$tileTextsOk,failedClick=${failedTile?.isClickable},missingClick=${missingTile?.isClickable}"
+            )
+            cCheck(
+                "coupon_row_geometry",
+                couponRows.size == 3 && couponRows.all {
+                    pxToDp(it.width.toFloat()) == DesignTokens.POINTS_DEDUCT_WIDTH && pxToDp(it.height.toFloat()) >= DesignTokens.DEDUCT_ROW_MIN_HEIGHT
+                },
+                "count=${couponRows.size},ws=${couponRows.map { pxToDp(it.width.toFloat()) }},hs=${couponRows.map { pxToDp(it.height.toFloat()) }}"
+            )
+            val rU = couponRows.getOrNull(0)
+            val rS = couponRows.getOrNull(1)
+            val rN = couponRows.getOrNull(2)
+            val rowTextsOk = rU != null && rS != null && rN != null &&
+                rU.subtitleView.text.toString() == "2 张可用" &&
+                rU.hintView.text.toString() == "默认不使用 · 优惠金额以结算为准" &&
+                rU.linkView.isVisible && rU.linkView.text.toString() == "去选择 ›" && rU.isClickable &&
+                rS.subtitleView.text.toString() == "已选：-￥3（满 20 元可用）" &&
+                rS.hintView.text.toString() == "优惠金额以结算为准" &&
+                rS.linkView.isVisible && rS.linkView.text.toString() == "更换 ›" && rS.isClickable &&
+                rN.subtitleView.text.toString() == "暂无可用优惠券" &&
+                rN.hintView.text.toString() == "优惠金额以结算为准" &&
+                rN.linkView.isGone && !rN.isClickable
+            cCheck(
+                "coupon_row_texts",
+                rowTextsOk,
+                "unselected=${rU?.subtitleView?.text}/${rU?.hintView?.text}/${rU?.linkView?.text};selected=${rS?.subtitleView?.text}/${rS?.hintView?.text}/${rS?.linkView?.text};none=${rN?.subtitleView?.text}/${rN?.hintView?.text}/${rN?.linkView?.visibility}/${rN?.isClickable}"
+            )
+            val itemUnavailable = couponItems.getOrNull(2)
+            val itemSelUn = couponItems.getOrNull(3)
+            val itemSelOn = couponItems.getOrNull(4)
+            cCheck(
+                "coupon_item_geometry",
+                couponItems.size >= 5 && couponItems.all { pxToDp(it.width.toFloat()) == DesignTokens.POINTS_DEDUCT_WIDTH } &&
+                    itemUnavailable != null && itemUnavailable.statusView.isVisible &&
+                    itemUnavailable.statusView.text.toString() == "不可用" && !itemUnavailable.isClickable &&
+                    itemSelUn != null && itemSelUn.radioView.isVisible && itemSelUn.isClickable &&
+                    itemSelOn != null && itemSelOn.radioView.isVisible && itemSelOn.isClickable &&
+                    itemSelOn.radioView.checkIcon.isVisible &&
+                    itemSelUn.radioView.checkIcon.isGone,
+                "count=${couponItems.size},ws=${couponItems.map { pxToDp(it.width.toFloat()) }},unavail=${itemUnavailable?.statusView?.text}/${itemUnavailable?.isClickable},selUn=${itemSelUn?.radioView?.checkIcon?.visibility},selOn=${itemSelOn?.radioView?.checkIcon?.visibility}"
+            )
+            val sel = couponSelectorShell
+            if (sel != null) {
+                val noneRow = findByTag(sel, "coupon_option_none")
+                val noneRadio = findFirstRadio(noneRow)
+                val opt0 = findByTag(sel, "coupon_option_0")
+                val opt1 = findByTag(sel, "coupon_option_1")
+                val opt2 = findByTag(sel, "coupon_option_2")
+                val selTexts = allTextIn(sel)
+                val shellW = pxToDp(sel.width.toFloat())
+                val optionsOk = noneRow != null && pxToDp(noneRow.height.toFloat()) >= DesignTokens.COUPON_SELECTOR_OPTION_MIN_HEIGHT &&
+                    noneRadio?.checkIcon?.isVisible == true &&
+                    opt0 != null && opt1 != null && opt2 == null &&
+                    pxToDp(opt0.height.toFloat()) >= DesignTokens.COUPON_SELECTOR_OPTION_MIN_HEIGHT &&
+                    pxToDp(opt1.height.toFloat()) >= DesignTokens.COUPON_SELECTOR_OPTION_MIN_HEIGHT &&
+                    findFirstRadio(opt0)?.checkIcon?.isGone == true &&
+                    findFirstRadio(opt1)?.checkIcon?.isGone == true
+                cCheck(
+                    "coupon_selector_shell",
+                    shellW == DesignTokens.MODAL_WIDTH && sel.titleView.text.toString() == "选择优惠券" &&
+                        selTexts.contains("不使用优惠券") && selTexts.contains("默认不使用") &&
+                        findByTag(sel, "coupon_selector_hint") != null &&
+                        sel.leftButton?.text?.toString() == "取消" && sel.rightButton?.text?.toString() == "确定" &&
+                        selTexts.none { it.contains("企鹅券") || it.contains("全额减免") } && optionsOk,
+                    "w=${shellW}dp,title=${sel.titleView.text},noneSel=${noneRadio?.checkIcon?.visibility},opt0=${opt0 != null},opt1=${opt1 != null},opt2=${opt2 != null},noneH=${noneRow?.height?.let { pxToDp(it.toFloat()) }}"
+                )
+            }
+            val echoSel = couponSelectorEchoShell
+            if (echoSel != null) {
+                val echoNoneRadio = findFirstRadio(findByTag(echoSel, "coupon_option_none"))
+                val echoOpt0Radio = findFirstRadio(findByTag(echoSel, "coupon_option_0"))
+                val echoOpt1Radio = findFirstRadio(findByTag(echoSel, "coupon_option_1"))
+                cCheck(
+                    "coupon_selector_echo_selected",
+                    echoNoneRadio?.checkIcon?.isGone == true &&
+                        echoOpt0Radio?.checkIcon?.isGone == true &&
+                        echoOpt1Radio?.checkIcon?.isVisible == true,
+                    "none=${echoNoneRadio?.checkIcon?.visibility},opt0=${echoOpt0Radio?.checkIcon?.visibility},opt1=${echoOpt1Radio?.checkIcon?.visibility}"
+                )
+            }
+            val forbidden = listOf("立减", "省", "预计", "实付", "需支付", "优惠后合计", "最高抵扣", "领取", "领券", "立即使用", "去使用", "去下单", "购买", "删除")
+            val boxTexts = allTextIn(couponSectionBox)
+            val hits = forbidden.filter { w -> boxTexts.any { it.contains(w) } }
+            val ellTargets = mutableListOf<android.view.View>()
+            couponTiles.forEach { ellTargets.add(it) }
+            couponRows.forEach { ellTargets.add(it) }
+            couponItems.forEach { ellTargets.add(it) }
+            couponSelectorShell?.let { ellTargets.add(it) }
+            val ellList = ellTargets.flatMap { allTextViews(it) }.filter { ellipsized(it) }.map { it.text.toString() }
+            cCheck(
+                "coupon_forbidden_words",
+                hits.isEmpty() && ellList.isEmpty(),
+                "hits=$hits,ellipsized=${ellList.size}${if (ellList.isNotEmpty()) " -> " + ellList.take(4).joinToString("/") else ""}"
+            )
+            Log.i(
+                logTagCoupon,
+                "COUPON_SELF_CHECK_ALL=${if (cPass) "PASS" else "FAIL"} palette=${ThemeManager.current.id} :: ${cChecks.joinToString("; ")}"
+            )
         }
 
         if (homeTileInstances.isNotEmpty()) {

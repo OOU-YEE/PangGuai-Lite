@@ -1,6 +1,7 @@
 package com.lite.shower
 
 import com.lite.shower.data.DeviceStore
+import com.lite.shower.data.MiniJson
 import com.lite.shower.data.SavedDevice
 import com.lite.shower.data.SessionClue
 import org.junit.Assert.assertEquals
@@ -201,5 +202,141 @@ class DeviceStoreTest {
             summary = "预检通过", nowMs = 2000L
         )
         assertEquals("三楼老设备", kept.name)
+    }
+
+    @Test
+    fun orgIdPersistsAcrossInstancesAndLegacyJsonReadsEmpty() {
+        val kv = FakeKeyValueStore()
+        val store = DeviceStore(kv)
+        val saved = store.upsertFromPrecheck(
+            makePrecheck(sn = "SN_ORG_1").copy(orgId = "200062473", shopId = "202207151337080000021414087189"),
+            summary = "预检通过", nowMs = 1000L
+        )
+        assertEquals("200062473", saved.orgId)
+        assertEquals("200062473", DeviceStore(kv).getDevice("SN_ORG_1")!!.orgId)
+        assertTrue(kv.map["devices_json"]!!.contains("\"orgId\":\"200062473\""))
+
+        val legacyKv = FakeKeyValueStore()
+        legacyKv.putString(
+            "devices_json",
+            """[{"sn":"SN_LEGACY","name":"旧设备","skuId":"SKU_1"}]"""
+        )
+        assertEquals("", DeviceStore(legacyKv).getDevice("SN_LEGACY")!!.orgId)
+    }
+
+    @Test
+    fun updateCouponIdentityBackfillsLegacyOrgIdWithoutTouchingOtherFields() {
+        val kv = FakeKeyValueStore()
+        kv.putString(
+            "devices_json",
+            """[{"sn":"8691100000005442","name":"1316","skuId":"1054681003","skuLabel":"1号出水口","referencePrice":"0.00","goodsId":"1100790958","categoryCode":"08","payment":"after","supportAppUserFinish":true,"lastPrecheckSummary":"预检通过 · 1号出水口","lastPrecheckAt":1798299343175,"customName":false}]"""
+        )
+        kv.putString("defaultSn", "8691100000005442")
+        val store = DeviceStore(kv)
+        val before = store.getDevice("8691100000005442")!!
+        assertEquals("", before.orgId)
+
+        assertTrue(store.updateCouponIdentity("8691100000005442", orgId = "200062473", categoryCode = "08", goodsId = "1100790958"))
+        val after = DeviceStore(kv).getDevice("8691100000005442")!!
+        assertEquals("200062473", after.orgId)
+        assertEquals(before.copy(orgId = "200062473"), after)
+        assertEquals(before.name, after.name)
+        assertEquals(before.skuId, after.skuId)
+        assertEquals(before.skuLabel, after.skuLabel)
+        assertEquals(before.referencePrice, after.referencePrice)
+        assertEquals(before.payment, after.payment)
+        assertEquals(before.supportAppUserFinish, after.supportAppUserFinish)
+        assertEquals(before.lastPrecheckSummary, after.lastPrecheckSummary)
+        assertEquals(before.lastPrecheckAt, after.lastPrecheckAt)
+        assertEquals(before.customName, after.customName)
+        assertEquals("8691100000005442", DeviceStore(kv).defaultSn())
+        assertTrue(kv.map["devices_json"]!!.contains("\"orgId\":\"200062473\""))
+    }
+
+    @Test
+    fun updateCouponIdentityIgnoresEmptyAndNullInputsAndUpdatesNonBlankValues() {
+        val kv = FakeKeyValueStore()
+        val store = DeviceStore(kv)
+        store.saveDevice(
+            SavedDevice(
+                sn = "SN_ID_1", name = "设备一", skuId = "SKU_1", skuLabel = "1号口",
+                goodsId = "G_OLD", categoryCode = "07", orgId = "ORG_OLD"
+            )
+        )
+        assertFalse(store.updateCouponIdentity("SN_ID_1", orgId = "", categoryCode = "null", goodsId = "   "))
+        assertFalse(store.updateCouponIdentity("SN_ID_1", orgId = " null "))
+        val unchanged = store.getDevice("SN_ID_1")!!
+        assertEquals("ORG_OLD", unchanged.orgId)
+        assertEquals("G_OLD", unchanged.goodsId)
+        assertEquals("07", unchanged.categoryCode)
+
+        assertTrue(store.updateCouponIdentity("SN_ID_1", orgId = "ORG_NEW"))
+        val orgUpdated = DeviceStore(kv).getDevice("SN_ID_1")!!
+        assertEquals("ORG_NEW", orgUpdated.orgId)
+        assertEquals("G_OLD", orgUpdated.goodsId)
+        assertEquals("07", orgUpdated.categoryCode)
+
+        assertTrue(store.updateCouponIdentity("SN_ID_1", categoryCode = "08", goodsId = "G_NEW"))
+        val allUpdated = DeviceStore(kv).getDevice("SN_ID_1")!!
+        assertEquals("ORG_NEW", allUpdated.orgId)
+        assertEquals("08", allUpdated.categoryCode)
+        assertEquals("G_NEW", allUpdated.goodsId)
+    }
+
+    @Test
+    fun updateCouponIdentityUnknownSnOrNoChangeDoesNotWrite() {
+        val emptyKv = FakeKeyValueStore()
+        val emptyStore = DeviceStore(emptyKv)
+        assertFalse(emptyStore.updateCouponIdentity("SN_MISSING", orgId = "ORG_X"))
+        assertEquals(0, emptyKv.writes)
+        assertTrue(emptyKv.map.isEmpty())
+
+        val kv = FakeKeyValueStore()
+        val store = DeviceStore(kv)
+        store.saveDevice(SavedDevice("SN_ID_2", "设备二", "SKU_2", goodsId = "G1", categoryCode = "08", orgId = "ORG_1"))
+        val writesBefore = kv.writes
+        val mapBefore = kv.map.toMap()
+        assertFalse(store.updateCouponIdentity("SN_ID_2", orgId = "ORG_1", categoryCode = "08", goodsId = "G1"))
+        assertEquals(writesBefore, kv.writes)
+        assertEquals(mapBefore, kv.map)
+        assertEquals(1, store.listDevices().size)
+    }
+
+    @Test
+    fun updateCouponIdentityPersistsOnlyExistingIdentityKeysWithoutCouponFields() {
+        val kv = FakeKeyValueStore()
+        val store = DeviceStore(kv)
+        store.saveDevice(SavedDevice("SN_ID_3", "设备三", "SKU_3", goodsId = "G3", categoryCode = "08"))
+        assertTrue(store.updateCouponIdentity("SN_ID_3", orgId = "ORG_3", categoryCode = "08", goodsId = "G3"))
+        val arr = MiniJson.parseArray(kv.map["devices_json"]!!)
+        val obj = arr.single() as Map<*, *>
+        assertEquals(
+            listOf(
+                "sn", "name", "skuId", "skuLabel", "referencePrice", "goodsId", "categoryCode",
+                "payment", "supportAppUserFinish", "lastPrecheckSummary", "lastPrecheckAt", "customName", "orgId"
+            ),
+            obj.keys.toList()
+        )
+        assertFalse(obj.keys.any { it.toString().contains("coupon", ignoreCase = true) || it.toString().contains("voucher", ignoreCase = true) || it.toString().contains("promotion", ignoreCase = true) })
+    }
+
+    @Test
+    fun blankOrgIdNeverOverwritesExistingOrgIdOnUpsertOrSaveDevice() {
+        val kv = FakeKeyValueStore()
+        val store = DeviceStore(kv)
+        store.upsertFromPrecheck(
+            makePrecheck(sn = "SN_ORG_2").copy(orgId = "200062473"),
+            summary = "预检通过", nowMs = 1000L
+        )
+        val afterBlankPre = store.upsertFromPrecheck(
+            makePrecheck(sn = "SN_ORG_2").copy(orgId = ""),
+            summary = "预检早失败", nowMs = 2000L
+        )
+        assertEquals("200062473", afterBlankPre.orgId)
+        assertEquals("200062473", DeviceStore(kv).getDevice("SN_ORG_2")!!.orgId)
+
+        store.saveDevice(SavedDevice("SN_ORG_3", "设备三", "SKU_3", orgId = "200062474"))
+        store.saveDevice(SavedDevice("SN_ORG_3", "设备三", "SKU_3", orgId = ""))
+        assertEquals("200062474", DeviceStore(kv).getDevice("SN_ORG_3")!!.orgId)
     }
 }

@@ -9,6 +9,13 @@ import android.provider.Settings
 import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
 import com.lite.shower.MainActivity
+import com.lite.shower.data.CouponDataSource
+import com.lite.shower.data.CouponDetail
+import com.lite.shower.data.CouponFetchResult
+import com.lite.shower.data.CouponGroup
+import com.lite.shower.data.CouponItem
+import com.lite.shower.data.CouponPolicy
+import com.lite.shower.data.CouponSelection
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.OrdersDataSource
 import com.lite.shower.data.OrdersFetchResult
@@ -66,6 +73,8 @@ object FakeSessionRuntime {
     const val DEMO_SKU = "SKU_10023"
     const val DEMO_GOODS_ID = "DEMO_GID_10023"
     const val DEMO_TOKEN = "FAKE_DEBUG_TOKEN_NOT_PRODUCTION"
+    const val DEMO_ORG_ID = "200062473"
+    const val DEMO_SHOP_ID = "202207151337080000021414087189"
     const val TAG = "Phase3FakeSession"
 
     @Volatile var syncMode: String = "ok"
@@ -94,6 +103,10 @@ object FakeSessionRuntime {
     const val SWITCH_TOKEN_B = "DEBUG_SWITCH_TOKEN_B_002"
     @Volatile var lastUnlockUseIntegral: Boolean = false
     @Volatile var lastUnlockPromotionsJson: String = ""
+    @Volatile var lastUnlockSelectedCoupon: CouponSelection? = null
+    @Volatile var precheckOrgId: String = DEMO_ORG_ID
+    @Volatile var couponScenario: String = "normal"
+    val couponCalls = AtomicInteger(0)
     val fakeLoginCalls = AtomicInteger(0)
     val signInDoCalls = AtomicInteger(0)
     val isCaptchaCalls = AtomicInteger(0)
@@ -143,6 +156,10 @@ object FakeSessionRuntime {
         lastDoSignInActivityId = ""
         lastUnlockUseIntegral = false
         lastUnlockPromotionsJson = ""
+        lastUnlockSelectedCoupon = null
+        precheckOrgId = DEMO_ORG_ID
+        couponScenario = "normal"
+        couponCalls.set(0)
         signInDoCalls.set(0)
         isCaptchaCalls.set(0)
         balanceCalls.set(0)
@@ -294,6 +311,118 @@ class FakeOrdersDataSource(private val scenario: String) : OrdersDataSource {
             tradeItems = listOf(OrderTradeItemSummary(realPrice = price))
         )
     }
+}
+
+/** T7 P3 优惠券 debug 假数据（全部虚构：示例门店，不含真实 SN/手机号/门店）。 */
+object FakeCouponData {
+    fun sampleGroups(): List<CouponGroup> = listOf(
+        CouponGroup(
+            promotionType = 6,
+            isAvailable = true,
+            isUsed = false,
+            remark = "",
+            items = listOf(
+                CouponItem(
+                    groupPromotionType = 6,
+                    promotionId = "SAMPLE_M6_1",
+                    oldPromotionId = "",
+                    orgId = FakeSessionRuntime.DEMO_ORG_ID,
+                    assetId = "SAMPLE_ASSET_1",
+                    promotionType = 6,
+                    isAvailable = true,
+                    isUsed = false,
+                    remark = "",
+                    detail = CouponDetail(
+                        couponType = 1,
+                        shopName = "示例门店",
+                        orderReachPrice = "20.00",
+                        reduce = "3",
+                        startDate = "2026-12-01",
+                        endDate = "2026-12-31",
+                        organizationType = "1"
+                    )
+                ),
+                CouponItem(
+                    groupPromotionType = 6,
+                    promotionId = "SAMPLE_M6_2",
+                    oldPromotionId = "",
+                    orgId = FakeSessionRuntime.DEMO_ORG_ID,
+                    assetId = "SAMPLE_ASSET_2",
+                    promotionType = 6,
+                    isAvailable = true,
+                    isUsed = true,
+                    remark = "",
+                    detail = CouponDetail(
+                        couponType = 3,
+                        shopName = "示例门店",
+                        percentage = "8",
+                        orderReachPrice = "50.00",
+                        startDate = "2026-12-01",
+                        endDate = "2026-12-31",
+                        organizationType = "1"
+                    )
+                )
+            )
+        ),
+        CouponGroup(
+            promotionType = 7,
+            isAvailable = true,
+            isUsed = false,
+            remark = "",
+            items = listOf(
+                CouponItem(
+                    groupPromotionType = 7,
+                    promotionId = "SAMPLE_Q7_1",
+                    oldPromotionId = "",
+                    orgId = FakeSessionRuntime.DEMO_ORG_ID,
+                    assetId = "SAMPLE_ASSET_3",
+                    promotionType = 7,
+                    isAvailable = false,
+                    isUsed = false,
+                    remark = "",
+                    detail = CouponDetail(
+                        couponType = 4,
+                        isFree = true,
+                        needPay = "0",
+                        orderReachPrice = "0",
+                        shopName = "",
+                        startDate = "2026-12-01",
+                        endDate = "2026-12-31"
+                    )
+                )
+            )
+        )
+    )
+}
+
+/** T7 P3 优惠券 debug 假源：覆盖 normal/empty/fail/flaky/missing_identity，零真实请求。 */
+class FakeCouponDataSource(private val scenario: String) : CouponDataSource {
+    private val attempts = AtomicInteger(0)
+
+    override suspend fun fetchCoupons(orgId: String, categoryCode: String, goodsId: String): CouponFetchResult {
+        FakeSessionRuntime.couponCalls.incrementAndGet()
+        Log.i(
+            FakeSessionRuntime.TAG,
+            "FAKE_COUPON_FETCH scenario=$scenario orgId=$orgId categoryCode=$categoryCode goodsId=$goodsId"
+        )
+        return when (scenario) {
+            "normal" -> CouponFetchResult.Success(FakeCouponData.sampleGroups())
+            "empty" -> CouponFetchResult.Success(emptyList())
+            "fail" -> CouponFetchResult.Failure("模拟服务端原文：优惠券服务暂不可用\n请稍后重试", code = 500)
+            "flaky" -> if (attempts.incrementAndGet() == 1) {
+                CouponFetchResult.Failure("模拟服务端原文：优惠券服务暂不可用\n请稍后重试", code = 500)
+            } else {
+                CouponFetchResult.Success(FakeCouponData.sampleGroups())
+            }
+            "missing_identity" -> CouponFetchResult.MissingIdentity(listOf("orgId"))
+            else -> CouponFetchResult.Failure("未知模拟场景：$scenario")
+        }
+    }
+}
+
+private fun wireFakeCouponScenario(scenario: String) {
+    FakeSessionRuntime.couponScenario = scenario
+    CouponDataSource.setDebugOverrideForTest(if (scenario == "real") null else FakeCouponDataSource(scenario))
 }
 
 private fun wireFakeOrdersScenario(scenario: String) {
@@ -639,7 +768,9 @@ class FakeNetworkGateway : ShowerNetworkGateway {
                 supportAppUserFinish = true,
                 skus = emptyList(),
                 warnings = emptyList(),
-                blockers = listOf("模拟停水预检拦截：未识别到可停止设备")
+                blockers = listOf("模拟停水预检拦截：未识别到可停止设备"),
+                orgId = FakeSessionRuntime.precheckOrgId,
+                shopId = FakeSessionRuntime.DEMO_SHOP_ID
             )
         }
         val flipCall = FakeSessionRuntime.skuPrecheckCallCounter.incrementAndGet()
@@ -720,7 +851,9 @@ class FakeNetworkGateway : ShowerNetworkGateway {
             } else {
                 emptyList()
             },
-            blockers = emptyList()
+            blockers = emptyList(),
+            orgId = FakeSessionRuntime.precheckOrgId,
+            shopId = FakeSessionRuntime.DEMO_SHOP_ID
         )
     }
 
@@ -730,15 +863,18 @@ class FakeNetworkGateway : ShowerNetworkGateway {
         lat: Double,
         lng: Double,
         onLog: (String) -> Unit,
-        useIntegral: Boolean
+        useIntegral: Boolean,
+        selectedCoupon: CouponSelection?
     ): Pair<Boolean, String> {
         FakeSessionRuntime.unlockCalls.incrementAndGet()
         FakeSessionRuntime.lastUnlockUseIntegral = useIntegral
         FakeSessionRuntime.unlockUseIntegralLog.add(useIntegral)
-        FakeSessionRuntime.lastUnlockPromotionsJson = QiekjClient.defaultPromotionsJson(useIntegral)
+        FakeSessionRuntime.lastUnlockSelectedCoupon = selectedCoupon
+        FakeSessionRuntime.lastUnlockPromotionsJson = CouponPolicy.buildPromotionsJson(useIntegral, selectedCoupon)
         Log.i(
             FakeSessionRuntime.TAG,
-            "FAKE_UNLOCK_RECEIVED useIntegral=$useIntegral promotions=${FakeSessionRuntime.lastUnlockPromotionsJson}"
+            "FAKE_UNLOCK_RECEIVED useIntegral=$useIntegral coupon=${selectedCoupon?.promotionId ?: "-"} " +
+                "couponType=${selectedCoupon?.promotionType ?: "-"} promotions=${FakeSessionRuntime.lastUnlockPromotionsJson}"
         )
         delay(FakeSessionRuntime.unlockDelayMs)
         return if (FakeSessionRuntime.unlockMode == "fail") {
@@ -796,6 +932,9 @@ class FakeSessionLauncherActivity : AppCompatActivity() {
             it in setOf("empty", "fail", "paged", "unpaid", "refund", "missing_fields", "commission")
         } ?: "normal")
         wireFakePointsScenario(intent.getStringExtra("pointsScenario") ?: "normal")
+        val couponScenario = intent.getStringExtra("couponScenario") ?: "normal"
+        wireFakeCouponScenario(couponScenario)
+        FakeSessionRuntime.precheckOrgId = if (couponScenario == "missing_identity") "" else FakeSessionRuntime.DEMO_ORG_ID
         wireFakeUpdateScenario(this, intent.getStringExtra("updateScenario") ?: "normal")
         val autoSignPref = intent.hasExtra("autoSignInEnabled") && intent.getBooleanExtra("autoSignInEnabled", false)
         PointsRepository.setAutoSignInEnabled(this, autoSignPref)
@@ -828,7 +967,8 @@ class FakeSessionLauncherActivity : AppCompatActivity() {
                     goodsId = FakeSessionRuntime.DEMO_GOODS_ID,
                     categoryCode = "08",
                     payment = "支付宝免密",
-                    supportAppUserFinish = true
+                    supportAppUserFinish = true,
+                    orgId = if (couponScenario == "missing_identity") "" else FakeSessionRuntime.DEMO_ORG_ID
                 ),
                 setAsDefault = true
             )
@@ -972,6 +1112,28 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                         val us = intent.getStringExtra("updateScenario") ?: "normal"
                         wireFakeUpdateScenario(context, us)
                         Log.i(FakeSessionRuntime.TAG, "UPDATE_SCENARIO_SET scenario=$us")
+                    }
+                    "set_coupon_scenario" -> {
+                        val cs = intent.getStringExtra("couponScenario") ?: "normal"
+                        wireFakeCouponScenario(cs)
+                        Log.i(FakeSessionRuntime.TAG, "FAKE_COUPON_SCENARIO=$cs")
+                    }
+                    "open_coupons" -> {
+                        val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
+                        if (act != null) {
+                            act.runOnUiThread {
+                                try {
+                                    val m = com.lite.shower.MainActivity::class.java.getDeclaredMethod("openCouponCenter")
+                                    m.isAccessible = true
+                                    m.invoke(act)
+                                    Log.i(FakeSessionRuntime.TAG, "FAKE_OPEN_COUPONS invoked")
+                                } catch (e: Exception) {
+                                    Log.e(FakeSessionRuntime.TAG, "FAKE_OPEN_COUPONS failed", e)
+                                }
+                            }
+                        } else {
+                            Log.e(FakeSessionRuntime.TAG, "FAKE_OPEN_COUPONS no MainActivity ref")
+                        }
                     }
                     "open_about" -> {
                         val act = FakeSessionTracker.lastMainActivity as? com.lite.shower.MainActivity
@@ -1512,18 +1674,22 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                                 val root = parentField.get(act) as android.view.ViewGroup
                                 var ovInfo = "none"
                                 var scrimInfo = "none"
+                                val overlaysSb = StringBuilder()
                                 for (i in 0 until root.childCount) {
                                     val child = root.getChildAt(i)
                                     if (child.tag == "modal_overlay" && child is android.view.ViewGroup) {
                                         val loc = IntArray(2)
                                         child.getLocationInWindow(loc)
                                         ovInfo = "idx=$i top=${loc[1]} h=${child.height}"
+                                        var oneScrim = "none"
                                         val box = child.getChildAt(0)
                                         if (box != null) {
                                             val bloc = IntArray(2)
                                             box.getLocationInWindow(bloc)
                                             scrimInfo = "top=${bloc[1]} bottom=${bloc[1] + box.height} h=${box.height}"
+                                            oneScrim = scrimInfo
                                         }
+                                        overlaysSb.append("[idx=$i vis=${child.visibility} scrim=$oneScrim]")
                                     }
                                 }
                                 val dockHostField = com.lite.shower.MainActivity::class.java.getDeclaredField("controlBarHost").apply { isAccessible = true }
@@ -1534,7 +1700,8 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                                 Log.i(
                                     FakeSessionRuntime.TAG,
                                     "SCRIM_GEO rootChildCount=${root.childCount} overlay=[$ovInfo] scrim=[$scrimInfo] " +
-                                        "dockLayer=idx=${root.indexOfChild(dockLayer)} top=${dloc[1]} vis=${dockLayer.visibility} endY=${dloc[1] + dockLayer.height}"
+                                        "dockLayer=idx=${root.indexOfChild(dockLayer)} top=${dloc[1]} vis=${dockLayer.visibility} endY=${dloc[1] + dockLayer.height} " +
+                                        "overlays=$overlaysSb dockLayerIdx=${root.indexOfChild(dockLayer)} dockTop=${dloc[1]}"
                                 )
                             }
                         }
@@ -1621,7 +1788,8 @@ class FakeSessionControlReceiver : BroadcastReceiver() {
                         goodsId = "DEMO_GID_20002",
                         categoryCode = "08",
                         payment = "支付宝免密",
-                        supportAppUserFinish = true
+                        supportAppUserFinish = true,
+                        orgId = FakeSessionRuntime.DEMO_ORG_ID
                     ),
                     setAsDefault = asDefault
                 )

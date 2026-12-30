@@ -35,7 +35,8 @@ data class SavedDevice(
     val supportAppUserFinish: Boolean? = null,
     val lastPrecheckSummary: String = "",
     val lastPrecheckAt: Long = 0L,
-    val customName: Boolean = false
+    val customName: Boolean = false,
+    val orgId: String = ""
 )
 
 data class SessionClue(
@@ -98,7 +99,8 @@ class DeviceStore(private val kv: KeyValueStore) {
                     supportAppUserFinish = obj["supportAppUserFinish"] as? Boolean,
                     lastPrecheckSummary = (obj["lastPrecheckSummary"] as? String).orEmpty(),
                     lastPrecheckAt = (obj["lastPrecheckAt"] as? Number)?.toLong() ?: 0L,
-                    customName = parsedCustom
+                    customName = parsedCustom,
+                    orgId = (obj["orgId"] as? String).orEmpty()
                 )
             }
         } catch (_: Exception) {
@@ -132,7 +134,8 @@ class DeviceStore(private val kv: KeyValueStore) {
                     else -> defaultDeviceName(cleaned.sn)
                 },
                 customName = existing.customName || cleaned.customName,
-                skuId = cleaned.skuId.ifBlank { existing.skuId }
+                skuId = cleaned.skuId.ifBlank { existing.skuId },
+                orgId = cleaned.orgId.ifBlank { existing.orgId }
             )
         } else {
             cleaned.copy(
@@ -172,10 +175,48 @@ class DeviceStore(private val kv: KeyValueStore) {
             payment = pre.payment,
             supportAppUserFinish = pre.supportAppUserFinish,
             lastPrecheckSummary = summary,
-            lastPrecheckAt = nowMs
+            lastPrecheckAt = nowMs,
+            orgId = pre.orgId.ifBlank { previous?.orgId.orEmpty() }
         )
         saveDevice(saved, setAsDefault = setAsDefault)
         return saved
+    }
+
+    /**
+     * 定向回写已保存设备的优惠券身份字段（orgId / categoryCode / goodsId）。
+     * 入参 trim 后为空或字面量 "null" 视为空，空值不覆盖已有值；不新建、不改变其他字段。
+     * 返回是否实际发生变化并落盘。
+     */
+    fun updateCouponIdentity(
+        sn: String,
+        orgId: String = "",
+        categoryCode: String = "",
+        goodsId: String = ""
+    ): Boolean {
+        val targetSn = sn.trim()
+        if (targetSn.isEmpty()) return false
+        val org = normalizeIdentityField(orgId)
+        val cat = normalizeIdentityField(categoryCode)
+        val goods = normalizeIdentityField(goodsId)
+        if (org.isEmpty() && cat.isEmpty() && goods.isEmpty()) return false
+        val current = listDevices().toMutableList()
+        val index = current.indexOfFirst { it.sn == targetSn }
+        if (index < 0) return false
+        val existing = current[index]
+        val updated = existing.copy(
+            orgId = org.ifEmpty { existing.orgId },
+            categoryCode = cat.ifEmpty { existing.categoryCode },
+            goodsId = goods.ifEmpty { existing.goodsId }
+        )
+        if (updated == existing) return false
+        current[index] = updated
+        persistDevices(current)
+        return true
+    }
+
+    private fun normalizeIdentityField(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed == "null") "" else trimmed
     }
 
     fun updateSku(sn: String, skuId: String, skuLabel: String = "", referencePrice: String? = null): Boolean {
@@ -283,7 +324,8 @@ class DeviceStore(private val kv: KeyValueStore) {
                 "supportAppUserFinish" to d.supportAppUserFinish,
                 "lastPrecheckSummary" to d.lastPrecheckSummary,
                 "lastPrecheckAt" to d.lastPrecheckAt,
-                "customName" to d.customName
+                "customName" to d.customName,
+                "orgId" to d.orgId
             )
         }
         kv.putString(KEY_DEVICES, MiniJson.stringify(arr))

@@ -1,5 +1,6 @@
 package com.lite.shower
 
+import com.lite.shower.data.CouponSelection
 import com.lite.shower.data.KeyValueStore
 import com.lite.shower.data.PrecheckResult
 import com.lite.shower.data.SkuInfo
@@ -13,11 +14,17 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class FakeKeyValueStore : KeyValueStore {
     val map = mutableMapOf<String, String>()
+    var writes: Int = 0
+        private set
     override fun getString(key: String): String? = map[key]
     override fun putString(key: String, value: String?) {
+        writes++
         if (value == null) map.remove(key) else map[key] = value
     }
-    override fun remove(key: String) { map.remove(key) }
+    override fun remove(key: String) {
+        writes++
+        map.remove(key)
+    }
 }
 
 fun makePrecheck(
@@ -70,15 +77,21 @@ class FakeNetworkGateway : ShowerNetworkGateway {
         return precheckHandler(sn)
     }
 
+    @Volatile var lastSelectedCoupon: CouponSelection? = null
+    val unlockSelectedCoupons = CopyOnWriteArrayList<CouponSelection?>()
+
     override suspend fun unlockOnce(
         pre: PrecheckResult,
         skuId: String,
         lat: Double,
         lng: Double,
         onLog: (String) -> Unit,
-        useIntegral: Boolean
+        useIntegral: Boolean,
+        selectedCoupon: CouponSelection?
     ): Pair<Boolean, String> {
         unlockCalls.incrementAndGet()
+        lastSelectedCoupon = selectedCoupon
+        unlockSelectedCoupons.add(selectedCoupon)
         return unlockHandler(skuId)
     }
 

@@ -1,5 +1,6 @@
 package com.lite.shower.session
 
+import com.lite.shower.data.CouponSelection
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.PrecheckResult
 import com.lite.shower.data.RunPhase
@@ -259,10 +260,10 @@ class ShowerSessionController(
                 if (!isPrecheckFlowStage(_state.value.stage)) return@launch
 
                 val selectedSku = result.skuId
-                synchronized(lock) {
+                val applied = synchronized(lock) {
                     if (epoch != sessionEpoch.get() || generation != precheckGeneration.get() ||
                         !isPrecheckFlowStage(_state.value.stage)
-                    ) return@synchronized
+                    ) return@synchronized false
                     _state.value = _state.value.copy(
                         precheckResult = result,
                         goodsId = result.goodsId,
@@ -272,6 +273,20 @@ class ShowerSessionController(
                         warnings = result.warnings,
                         supportAppUserFinish = result.supportAppUserFinish
                     )
+                    true
+                }
+                if (!applied) return@launch
+
+                // 预检成功即定向回写已保存设备的优惠券身份字段（空值不覆盖旧值；不影响阶段流转）
+                try {
+                    deviceStore.updateCouponIdentity(
+                        sn = result.sn,
+                        orgId = result.orgId,
+                        categoryCode = result.categoryCode,
+                        goodsId = result.goodsId
+                    )
+                } catch (_: Exception) {
+                    // 回写失败不阻断预检流程
                 }
 
                 if (mode == FlowMode.STOP_ONLY) {
@@ -465,7 +480,7 @@ class ShowerSessionController(
         }
     }
 
-    fun startUnlock(useIntegral: Boolean = false): ActionResult {
+    fun startUnlock(useIntegral: Boolean = false, selectedCoupon: CouponSelection? = null): ActionResult {
         val epoch: Long
         val seq: Long
         val pre: PrecheckResult
@@ -533,7 +548,7 @@ class ShowerSessionController(
 
         unlockJob = scope.launch {
             try {
-                val (ok, payload) = network.unlockOnce(pre, skuId, lat, lng, { }, useIntegral = useIntegral)
+                val (ok, payload) = network.unlockOnce(pre, skuId, lat, lng, { }, useIntegral = useIntegral, selectedCoupon = selectedCoupon)
                 if (epoch != sessionEpoch.get()) return@launch
                 if (!ok) {
                     val seqNow = requestSeq.incrementAndGet()

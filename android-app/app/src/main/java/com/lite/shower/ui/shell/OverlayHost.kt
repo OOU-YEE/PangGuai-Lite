@@ -5,8 +5,14 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import com.lite.shower.data.CouponDataSource
+import com.lite.shower.data.CouponFetchResult
+import com.lite.shower.data.CouponItem
+import com.lite.shower.data.CouponPolicy
+import com.lite.shower.data.CouponSelection
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.PointsRepository
+import com.lite.shower.data.QiekjCouponDataSource
 import com.lite.shower.data.TokenReadCache
 import com.lite.shower.data.TokenStore
 import com.lite.shower.session.ActionResult
@@ -15,6 +21,9 @@ import com.lite.shower.session.SessionState
 import com.lite.shower.session.ShowerSessionController
 import com.lite.shower.ui.components.AppDialogs
 import com.lite.shower.ui.components.BtnType
+import com.lite.shower.ui.components.CouponRowState
+import com.lite.shower.ui.components.CouponRowView
+import com.lite.shower.ui.components.CouponWidgets
 import com.lite.shower.ui.components.D2DialogSpec
 import com.lite.shower.ui.components.D4DialogSpec
 import com.lite.shower.ui.components.ModalController
@@ -24,6 +33,7 @@ import com.lite.shower.ui.components.PointsDeductRowView
 import com.lite.shower.ui.components.PointsDeductSpec
 import com.lite.shower.ui.components.PointsWidgets
 import com.lite.shower.ui.components.UiCards
+import com.lite.shower.ui.screens.CouponLogic
 import com.lite.shower.ui.screens.DeviceDisplay
 import com.lite.shower.ui.screens.PointsLogic
 import com.lite.shower.ui.screens.UiNoticeTone
@@ -31,6 +41,7 @@ import com.lite.shower.ui.screens.uiText
 import com.lite.shower.ui.screens.uiVlp
 import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -56,9 +67,20 @@ class OverlayHost(
     private var d2DeductRow: PointsDeductRowView? = null
     @Volatile
     private var d2UseIntegral: Boolean = false
+    private var d2CouponRow: CouponRowView? = null
+    private var d2CouponJob: Job? = null
+    private var d2CouponItems: List<CouponItem> = emptyList()
+    private var d2SelectedCoupon: CouponItem? = null
+    private var d2CouponFetched: Boolean = false
     var lastDeductModeForDebug: PointsDeductMode? = null
         private set
     var lastDeductUseIntegralForDebug: Boolean = false
+        private set
+    @Volatile
+    var lastCouponRowStateForDebug: CouponRowState? = null
+        private set
+    @Volatile
+    var lastSelectedCouponForDebug: CouponSelection? = null
         private set
 
     val activeKind: String? get() = modal.activeKind
@@ -66,27 +88,36 @@ class OverlayHost(
     fun isShowing(): Boolean = modal.isShowing()
 
     fun hide() {
-        resetD2Deduct()
+        resetD2State()
         if (modal.isShowing()) modal.dismissOverlay(notifyCallback = false)
         lastKind = null
         lastKey = ""
     }
 
     fun dismissAll() {
-        resetD2Deduct()
+        resetD2State()
         modal.dismissAll(notifyCallback = false)
         lastKind = null
         lastKey = ""
     }
 
-    private fun resetD2Deduct() {
+    /** 重置全部 D2 态（积分抵扣 + 券行/已选券），不记忆上次选择。 */
+    private fun resetD2State() {
         d2RuleJob?.cancel()
         d2RuleJob = null
         d2RiskJob?.cancel()
         d2RiskJob = null
+        d2CouponJob?.cancel()
+        d2CouponJob = null
         d2DeductRow = null
+        d2CouponRow = null
         d2UseIntegral = false
+        d2CouponItems = emptyList()
+        d2SelectedCoupon = null
+        d2CouponFetched = false
         lastDeductModeForDebug = null
+        lastCouponRowStateForDebug = null
+        lastSelectedCouponForDebug = null
     }
 
     fun render(state: SessionState) {
@@ -116,6 +147,10 @@ class OverlayHost(
 
     fun handleBack(): Boolean {
         return when (modal.activeKind) {
+            KIND_D2_SELECTOR -> {
+                closeCouponSelector()
+                true
+            }
             KIND_D4 -> {
                 modal.dismissOverlay(notifyCallback = false)
                 controller.dismissRemoteEndDialog()
@@ -185,14 +220,16 @@ class OverlayHost(
             onConfirm = {
                 lastDeductUseIntegralForDebug = d2UseIntegral
                 val selected = d2UseIntegral
-                when (val result = controller.startUnlock(useIntegral = selected)) {
+                val couponSel = CouponLogic.selectionFor(d2SelectedCoupon)
+                lastSelectedCouponForDebug = couponSel
+                when (val result = controller.startUnlock(useIntegral = selected, selectedCoupon = couponSel)) {
                     is ActionResult.Accepted -> {
-                        resetD2Deduct()
+                        resetD2State()
                         modal.dismissOverlay(notifyCallback = false)
                     }
                     is ActionResult.Rejected -> {
                         if (result.requiresLogin) {
-                            resetD2Deduct()
+                            resetD2State()
                             dismissD2AndResetUnlessTimeout()
                             onRequiresLogin()
                         } else {
@@ -216,6 +253,17 @@ class OverlayHost(
         d2UseIntegral = false
         lastDeductModeForDebug = PointsDeductMode.HIDDEN
         lastDeductUseIntegralForDebug = false
+        val couponRow = CouponWidgets.row(
+            activity,
+            CouponLogic.d2RowSpec(fetched = false, items = emptyList(), selected = null, onClick = null)
+        ).apply { tag = "d2_coupon_row" }
+        shell.addSlotView(couponRow, DesignTokens.MODAL_ITEM_SPACING)
+        d2CouponRow = couponRow
+        d2CouponItems = emptyList()
+        d2SelectedCoupon = null
+        d2CouponFetched = false
+        lastCouponRowStateForDebug = CouponRowState.NONE
+        lastSelectedCouponForDebug = null
         modal.showInOverlay(
             parent = rootFrame,
             insertIndex = 1,
@@ -225,7 +273,82 @@ class OverlayHost(
             onCancel = null
         )
         startD2DeductFlow(shell, deductRow)
+        startD2CouponFlow(couponRow, state)
         return true
+    }
+
+    private fun startD2CouponFlow(row: CouponRowView, state: SessionState) {
+        d2CouponJob?.cancel()
+        val tokenStore = TokenStore(activity)
+        val token = TokenReadCache.load(activity, tokenStore)
+        val scope = (activity as? LifecycleOwner)?.lifecycleScope ?: return
+        val pre = state.precheckResult ?: return
+        if (token.trim().isEmpty()) {
+            bindD2CouponRow()
+            return
+        }
+        val org = pre.orgId
+        val cat = pre.categoryCode
+        val goods = pre.goodsId
+        d2CouponJob = scope.launch {
+            val source = CouponDataSource.debugOverride()
+                ?: QiekjCouponDataSource { TokenReadCache.load(activity, tokenStore) }
+            val result: CouponFetchResult = try {
+                source.fetchCoupons(org, cat, goods)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                CouponFetchResult.Failure(CouponLogic.NETWORK_ERROR)
+            }
+            if (!modal.hasOverlayKind(KIND_D2) || d2CouponRow !== row) return@launch
+            if (TokenReadCache.load(activity, tokenStore).trim() != token.trim()) return@launch
+            d2CouponFetched = true
+            d2CouponItems = if (result is CouponFetchResult.Success) CouponPolicy.availableItems(result.groups) else emptyList()
+            d2SelectedCoupon = null
+            bindD2CouponRow()
+        }
+    }
+
+    private fun bindD2CouponRow() {
+        val row = d2CouponRow ?: return
+        val hasItems = d2CouponItems.isNotEmpty()
+        val spec = CouponLogic.d2RowSpec(
+            fetched = d2CouponFetched,
+            items = d2CouponItems,
+            selected = d2SelectedCoupon,
+            onClick = if (hasItems) ({ openCouponSelector() }) else null
+        )
+        row.bindSpec(spec)
+        lastCouponRowStateForDebug = spec.state
+    }
+
+    private fun openCouponSelector() {
+        if (!modal.hasOverlayKind(KIND_D2) || d2CouponItems.isEmpty()) return
+        if (modal.activeKind == KIND_D2_SELECTOR) return
+        val spec = CouponLogic.selectorSpec(d2CouponItems, d2SelectedCoupon)
+        val shell = CouponWidgets.selector(
+            activity,
+            spec,
+            onCancel = { closeCouponSelector() },
+            onConfirm = { chosenIndex ->
+                d2SelectedCoupon = chosenIndex?.let { d2CouponItems.getOrNull(it) }
+                bindD2CouponRow()
+                closeCouponSelector()
+            }
+        )
+        modal.pushOverlay(
+            parent = rootFrame,
+            shell = shell,
+            cancelableOutside = false,
+            kind = KIND_D2_SELECTOR,
+            onCancel = null
+        )
+    }
+
+    private fun closeCouponSelector() {
+        if (modal.activeKind == KIND_D2_SELECTOR) {
+            modal.popOverlay()
+        }
     }
 
     private fun startD2DeductFlow(shell: ModalShellView, row: PointsDeductRowView) {
@@ -272,7 +395,7 @@ class OverlayHost(
                 bind(PointsDeductMode.CHECKING, onToggle)
                 d2RiskJob = scope.launch {
                     val risk = repo.checkRiskNow()
-                    if (!modal.isShowing() || modal.activeKind != KIND_D2 || d2DeductRow !== row) return@launch
+                    if (!modal.hasOverlayKind(KIND_D2) || d2DeductRow !== row) return@launch
                     val next = PointsLogic.deductModeAfterRiskCheck(risk.ok, risk.value)
                     if (next == PointsDeductMode.ENABLED_ON) {
                         d2UseIntegral = true
@@ -295,7 +418,7 @@ class OverlayHost(
         d2RuleJob = scope.launch {
             val rule = repo.loadLimitRule()
             val bal = if (rule.ok && (rule.value?.integralTotal ?: 0) > 0) repo.loadUserBalanceOnce() else null
-            if (!modal.isShowing() || modal.activeKind != KIND_D2 || d2DeductRow !== row) return@launch
+            if (!modal.hasOverlayKind(KIND_D2) || d2DeductRow !== row) return@launch
             if (TokenReadCache.load(activity, tokenStore).trim() != token) return@launch
             integralTotal = if (rule.ok) rule.value?.integralTotal ?: 0 else 0
             minUsage = rule.value?.minUsageCount ?: 0
@@ -448,5 +571,6 @@ class OverlayHost(
         const val KIND_D2 = "d2"
         const val KIND_D4 = "d4"
         const val KIND_17 = "17"
+        const val KIND_D2_SELECTOR = "d2_selector"
     }
 }

@@ -293,6 +293,19 @@ data class D4DialogSpec(
  * 两者均随当前 ThemeManager Palette 原地换肤。
  */
 class ModalController(private val context: Context) {
+    private data class OverlayEntry(
+        val view: FrameLayout,
+        val shell: ModalShellView,
+        val kind: String,
+        val onCancelCallback: (() -> Unit)?,
+        val updateScrimBounds: () -> Unit
+    )
+
+    private val overlayStack: ArrayDeque<OverlayEntry> = ArrayDeque()
+    private var dialogShell: ModalShellView? = null
+    private var dialogKind: String? = null
+    private var dialogCancel: (() -> Unit)? = null
+
     var overlayView: FrameLayout? = null
         private set
     var shellView: ModalShellView? = null
@@ -304,7 +317,25 @@ class ModalController(private val context: Context) {
 
     private var onCancelCallback: (() -> Unit)? = null
 
-    fun isShowing(): Boolean = overlayView != null || dialog?.isShowing == true
+    private fun syncPublicFields() {
+        val top = overlayStack.lastOrNull()
+        if (top != null) {
+            overlayView = top.view
+            shellView = top.shell
+            activeKind = top.kind
+            onCancelCallback = top.onCancelCallback
+        } else {
+            overlayView = null
+            shellView = dialogShell
+            activeKind = dialogKind
+            onCancelCallback = dialogCancel
+        }
+    }
+
+    fun isShowing(): Boolean = overlayStack.isNotEmpty() || dialog?.isShowing == true
+
+    /** 栈内任一层（含被隐藏的下层）是否存在指定 kind。 */
+    fun hasOverlayKind(kind: String): Boolean = overlayStack.any { it.kind == kind }
 
     fun showInOverlay(
         parent: ViewGroup,
@@ -315,10 +346,59 @@ class ModalController(private val context: Context) {
         onCancel: (() -> Unit)?
     ) {
         dismissAll(notifyCallback = false)
-        activeKind = kind
-        onCancelCallback = onCancel
-        shellView = shell
+        val entry = buildOverlayEntry(parent, insertIndex, shell, cancelableOutside, kind, onCancel)
+        overlayStack.addLast(entry)
+        syncPublicFields()
+    }
 
+    /**
+     * 在现有 overlay 之上叠加一层（38A 选券层叠在 D2 之上）：
+     * 旧栈顶 INVISIBLE 保留状态，新层插入旧栈顶之后且在 dock_layer 之前（底部轨道保持可点）。
+     */
+    fun pushOverlay(
+        parent: ViewGroup,
+        shell: ModalShellView,
+        cancelableOutside: Boolean,
+        kind: String,
+        onCancel: (() -> Unit)?
+    ): Boolean {
+        val top = overlayStack.lastOrNull() ?: return false
+        val topIndex = parent.indexOfChild(top.view)
+        if (topIndex < 0) return false
+        var insertIndex = topIndex + 1
+        val dockIndex = (0 until parent.childCount).firstOrNull { parent.getChildAt(it).tag == "dock_layer" } ?: parent.childCount
+        if (insertIndex > dockIndex) insertIndex = dockIndex
+        val entry = buildOverlayEntry(parent, insertIndex, shell, cancelableOutside, kind, onCancel)
+        top.view.visibility = View.INVISIBLE
+        overlayStack.addLast(entry)
+        syncPublicFields()
+        return true
+    }
+
+    /** 移除栈顶 overlay（不触发任何 onCancel 回调）；若仍有下层则恢复可见与公开字段。 */
+    fun popOverlay(): Boolean {
+        val top = overlayStack.removeLastOrNull() ?: return false
+        (top.view.parent as? ViewGroup)?.removeView(top.view)
+        val restored = overlayStack.lastOrNull()
+        if (restored != null) {
+            restored.view.visibility = View.VISIBLE
+            syncPublicFields()
+            restored.updateScrimBounds()
+            restored.view.post(restored.updateScrimBounds)
+        } else {
+            syncPublicFields()
+        }
+        return true
+    }
+
+    private fun buildOverlayEntry(
+        parent: ViewGroup,
+        insertIndex: Int,
+        shell: ModalShellView,
+        cancelableOutside: Boolean,
+        kind: String,
+        onCancel: (() -> Unit)?
+    ): OverlayEntry {
         val ov = FrameLayout(context).apply {
             tag = "modal_overlay"
             isClickable = true
@@ -329,7 +409,6 @@ class ModalController(private val context: Context) {
             ViewGroup.LayoutParams.MATCH_PARENT
         )
         parent.addView(ov, insertIndex.coerceIn(0, parent.childCount), lp)
-        overlayView = ov
 
         val centerBox = FrameLayout(context).apply {
             tag = "modal_scrim_box"
@@ -381,6 +460,7 @@ class ModalController(private val context: Context) {
         ov.post(updateScrimBounds)
         parent.post(updateScrimBounds)
         shell.post(updateScrimBounds)
+        return OverlayEntry(ov, shell, kind, onCancel, updateScrimBounds)
     }
 
     /**
@@ -413,18 +493,26 @@ class ModalController(private val context: Context) {
     }
 
     fun triggerCancel() {
-        val cb = onCancelCallback
+        val cb = overlayStack.lastOrNull()?.onCancelCallback ?: onCancelCallback
         dismissOverlay(notifyCallback = false)
         cb?.invoke()
     }
 
     fun dismissOverlay(notifyCallback: Boolean = false) {
-        overlayView?.let { ov -> (ov.parent as? ViewGroup)?.removeView(ov) }
-        overlayView = null
-        if (dialog == null) shellView = null
-        activeKind = null
-        if (notifyCallback) onCancelCallback?.invoke()
-        onCancelCallback = null
+        val topCancel = overlayStack.lastOrNull()?.onCancelCallback
+        while (overlayStack.isNotEmpty()) {
+            val entry = overlayStack.removeLast()
+            (entry.view.parent as? ViewGroup)?.removeView(entry.view)
+        }
+        if (dialog == null) {
+            overlayView = null
+            shellView = null
+            activeKind = null
+            onCancelCallback = null
+        } else {
+            syncPublicFields()
+        }
+        if (notifyCallback) topCancel?.invoke()
     }
 
     /**
@@ -439,9 +527,10 @@ class ModalController(private val context: Context) {
         onNonCancelableBack: (() -> Unit)? = null
     ): Dialog {
         dismissAll(notifyCallback = false)
-        activeKind = kind
-        onCancelCallback = onCancel
-        shellView = shell
+        dialogShell = shell
+        dialogKind = kind
+        dialogCancel = onCancel
+        syncPublicFields()
 
         val screenW = context.resources.displayMetrics.widthPixels
         val padH = FixLogic.modalDialogHorizontalPaddingPx(
@@ -498,8 +587,10 @@ class ModalController(private val context: Context) {
         d.setOnDismissListener {
             if (dialog === d) {
                 dialog = null
-                shellView = null
-                activeKind = null
+                dialogShell = null
+                dialogKind = null
+                dialogCancel = null
+                syncPublicFields()
             }
         }
         dialog = d
@@ -517,6 +608,10 @@ class ModalController(private val context: Context) {
         dialog?.setOnDismissListener(null)
         dialog?.dismiss()
         dialog = null
+        dialogShell = null
+        dialogKind = null
+        dialogCancel = null
+        overlayView = null
         shellView = null
         activeKind = null
         onCancelCallback = null

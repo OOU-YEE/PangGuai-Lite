@@ -68,4 +68,8 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    // T7 P2：JVM 单测需要真实 org.json（Android mockable jar 的 org.json 会抛 "not mocked"）；
+    // 仅 test 作用域，不进 APK；com.vaadin.external.google:android-json 的 JSONObject 键序为 HashMap，
+    // 与真机 Android org.json（LinkedHashMap 插入序）不同，仅用于单测，键序断言不得依赖它。
+    testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
 }

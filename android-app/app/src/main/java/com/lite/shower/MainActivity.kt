@@ -42,6 +42,7 @@ import com.lite.shower.ui.nav.ScreenRouter
 import com.lite.shower.ui.nav.StageRouteMapper
 import com.lite.shower.ui.screens.CheckingScreen
 import com.lite.shower.ui.screens.ConfirmingScreen
+import com.lite.shower.ui.screens.CouponCenterScreen
 import com.lite.shower.ui.screens.DeviceErrorScreen
 import com.lite.shower.ui.screens.DeviceDetailScreen
 import com.lite.shower.ui.screens.DevicesManageScreen
@@ -104,6 +105,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG_POINTS = "page_35"
         private const val TAG_ORDERS = "page_36_orders"
         private const val TAG_ORDER_DETAIL = "page_37_order"
+        private const val TAG_COUPONS = "page_38_coupons"
         private const val DESIGN_FALLBACK_WIDTH_DP = 390
 
         internal fun resetColdStartRecoveryForDebug() {
@@ -576,7 +578,8 @@ class MainActivity : AppCompatActivity() {
                 onOpenLogin = { openAccount(NavTransition.SLIDE_RIGHT) },
                 onOpenDevices = { openDevices(NavTransition.SLIDE_LEFT) },
                 onAddDeviceScan = { launchScan(ScanMode.ADD) },
-                onOpenOrders = { openOrderList() }
+                onOpenOrders = { openOrderList() },
+                onOpenCoupons = { openCouponCenter() }
             ),
             tokenProvider = { TokenReadCache.load(this, tokenStore) },
             scope = lifecycleScope,
@@ -1459,6 +1462,20 @@ class MainActivity : AppCompatActivity() {
         )
         registerPopBackPlan(screen)
         pushSecondary(AppRoute.ORDER_DETAIL, tag, screen)
+    }
+
+    private fun openCouponCenter() {
+        if (router.topTag == TAG_COUPONS) return
+        val screen = CouponCenterScreen(
+            context = this,
+            deviceStore = deviceStore,
+            tokenProvider = { TokenReadCache.load(this, tokenStore) },
+            scope = lifecycleScope,
+            onBack = { router.pop() },
+            onOpenLogin = { openAccount() }
+        )
+        registerPopBackPlan(screen)
+        pushSecondary(AppRoute.COUPON_CENTER, TAG_COUPONS, screen)
     }
 
     private fun hasLocationPermission(): Boolean =

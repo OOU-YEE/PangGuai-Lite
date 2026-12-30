@@ -39,7 +39,8 @@ enum class AppRoute {
     SN_INPUT_ADD,
     POINTS_CENTER,
     ORDER_LIST,
-    ORDER_DETAIL
+    ORDER_DETAIL,
+    COUPON_CENTER
 }
 
 object StageRouteMapper {

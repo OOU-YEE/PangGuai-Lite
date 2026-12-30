@@ -50,7 +50,9 @@ data class PrecheckResult(
     val skus: List<SkuInfo>,
     val warnings: List<String>,
     val blockers: List<String>,
-    val deviceName: String = ""
+    val deviceName: String = "",
+    val orgId: String = "",
+    val shopId: String = ""
 ) {
     val canAttemptUnlock: Boolean get() = blockers.isEmpty() && skuId.isNotEmpty()
 }
@@ -76,6 +78,9 @@ class QiekjClient {
         const val VERSION_CODE = "403"
         const val UNLOCK_PATH = "/goods/shower/unlock"
         const val REMOTE_END_PATH = "/shower/goods/remoteEnd"
+        const val COUPON_PATH = "/activation/userVoucherCoupon"
+        const val COUPON_IDENTITY_NETWORK_ERROR = "网络异常，请稍后重试"
+        const val COUPON_IDENTITY_FORMAT_ERROR = "加载失败，请稍后重试"
 
         internal val POINTS_READ_PATHS: Set<String> = setOf(
             "/user/balance",
@@ -102,7 +107,8 @@ class QiekjClient {
             "/machine/msg/sync",
             "/goods/shower/sync",
             "/order/list",
-            "/order/detail"
+            "/order/detail",
+            COUPON_PATH
         ) + POINTS_READ_PATHS + SIGNIN_APPROVED_PATHS
         private val BLACKLIST = listOf(
             "ble/shower/unlock", "water/unlock", "trade/create",
@@ -322,13 +328,19 @@ class QiekjClient {
         onLog("skus: code=${skusRes.code} ${skusRes.msg}")
 
         val det = details.dataObj ?: JSONObject()
-        val cat = det.optString("categoryCode", scanData.optString("categoryCode", ""))
+        // 仅当 details 缺 categoryCode 键或值为 JSON null 时回退 scan 归一值；
+        // details 显式返回 "" 或字符串 "null" 时归一为空串，保持非淋浴阻断（不绕过 categoryCode != "08"）
+        val cat = if (det.has("categoryCode") && !det.isNull("categoryCode")) {
+            normalizeIdentityField(det.optString("categoryCode", ""))
+        } else {
+            normalizeIdentityField(scanData.optString("categoryCode", ""))
+        }
         val bt = det.optInt("isBluetooth", 0)
         val pay = det.optString("payment", "")
         val errCode = if (det.isNull("deviceErrorCode")) null else det.optString("deviceErrorCode", "")
         val supportFinish = if (det.has("supportAppUserFinish") && !det.isNull("supportAppUserFinish")) det.optBoolean("supportAppUserFinish") else null
-        val detShopId = det.optString("shopId", "").trim()
-        val orgIdLong = det.optString("orgId", "").trim()
+        val detShopId = normalizeIdentityField(det.optString("shopId", ""))
+        val orgIdLong = normalizeIdentityField(det.optString("orgId", ""))
         val shopShortId = when {
             detShopId.isNotEmpty() && detShopId != "null" -> detShopId
             orgIdLong.isNotEmpty() && orgIdLong.length <= 12 && orgIdLong.all { it.isDigit() } -> orgIdLong
@@ -388,7 +400,9 @@ class QiekjClient {
             needRealName = needRealName, locNeedCheck = locNeedCheck,
             supportAppUserFinish = supportFinish, skus = skus,
             warnings = warnings, blockers = blockers,
-            deviceName = det.optString("name", "").let { if (it == "null") "" else it.trim() }
+            deviceName = det.optString("name", "").let { if (it == "null") "" else it.trim() },
+            orgId = orgIdLong,
+            shopId = detShopId
         )
     }
 
@@ -398,7 +412,8 @@ class QiekjClient {
         lat: Double,
         lng: Double,
         onLog: (String) -> Unit,
-        useIntegral: Boolean = false
+        useIntegral: Boolean = false,
+        selectedCoupon: CouponSelection? = null
     ): Pair<Boolean, String> = lock.withLock {
         if (token.isBlank()) return@withLock Pair(false, "未登录或 Token 为空")
         if (lat !in 18.0..54.0 || lng !in 73.0..136.0) return@withLock Pair(false, "经纬度不在合理范围，请先获取现场定位")
@@ -407,7 +422,10 @@ class QiekjClient {
         onLog("addUserAfterPayChannel(method=15): code=${ch.code} ${ch.msg}")
         if (!ch.isCodeOk) return@withLock Pair(false, "支付渠道绑定失败（需先在原 App 开通支付宝免密）：code=${ch.code} msg=${ch.msg}")
 
-        val params = mapOf("skuId" to skuId, "promotions" to defaultPromotionsJson(useIntegral))
+        val params = mapOf(
+            "skuId" to skuId,
+            "promotions" to CouponPolicy.buildPromotionsJson(useIntegral, selectedCoupon)
+        )
         val extra = mapOf("imei" to pre.sn, "categoryCode" to pre.categoryCode, "lat" to lat.toString(), "lng" to lng.toString())
         val r = callApi(UNLOCK_PATH, params, extra, kind = UNLOCK_PATH)
         onLog("shower/unlock: code=${r.code} msg=${r.msg}")
@@ -443,6 +461,47 @@ class QiekjClient {
 
     suspend fun isCaptcha(tokenOverride: String? = null): ApiResult =
         callApi("/integralCaptcha/isCaptcha", tokenOverride = tokenOverride)
+
+    /**
+     * 只读解析优惠券身份：POST /goods/normal/details {goodsId}。
+     * 成功且 orgId 非空 → Resolved；成功但 orgId 仍空 → MissingIdentity；
+     * 请求/传输/格式失败或 code != 0 → Failure（保留服务端 msg 原文，空白用统一文案）。
+     */
+    suspend fun couponIdentity(goodsId: String, tokenOverride: String? = null): CouponIdentityResult {
+        val inputGoods = normalizeIdentityField(goodsId)
+        val res = callApi("/goods/normal/details", mapOf("goodsId" to inputGoods), tokenOverride = tokenOverride)
+        if (!res.isCodeOk) {
+            val message = res.msg.trim().ifBlank { COUPON_IDENTITY_NETWORK_ERROR }
+            return CouponIdentityResult.Failure(message, res.code)
+        }
+        val det = res.dataObj ?: return CouponIdentityResult.Failure(COUPON_IDENTITY_FORMAT_ERROR, res.code)
+        val org = normalizeIdentityField(det.optString("orgId", ""))
+        val cat = normalizeIdentityField(det.optString("categoryCode", ""))
+        val respGoods = normalizeIdentityField(det.optString("goodsId", ""))
+        val goods = inputGoods.ifEmpty { respGoods }
+        val missing = mutableListOf<String>()
+        if (org.isEmpty()) missing.add("orgId")
+        if (cat.isEmpty()) missing.add("categoryCode")
+        if (goods.isEmpty()) missing.add("goodsId")
+        if (org.isEmpty()) return CouponIdentityResult.MissingIdentity(missing)
+        return CouponIdentityResult.Resolved(org, cat, goods)
+    }
+
+    private fun normalizeIdentityField(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed == "null") "" else trimmed
+    }
+
+    suspend fun userVoucherCoupon(
+        orgId: String,
+        categoryCode: String,
+        goodsId: String,
+        tokenOverride: String? = null
+    ): ApiResult = callApi(
+        COUPON_PATH,
+        mapOf("shopId" to orgId, "categoryCode" to categoryCode, "goodsId" to goodsId),
+        tokenOverride = tokenOverride
+    )
 
     suspend fun pollMsgSync(msgId: String, onAttempt: (Int, Boolean, String) -> Unit): Boolean {
         for (attempt in 1..15) {

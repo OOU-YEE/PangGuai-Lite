@@ -11,8 +11,14 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.widget.TextViewCompat
+import com.lite.shower.data.CouponFetchResult
+import com.lite.shower.data.CouponItem
+import com.lite.shower.data.CouponPolicy
 import com.lite.shower.ui.components.AppDialogs
 import com.lite.shower.ui.components.ControlBarView
+import com.lite.shower.ui.components.CouponRowView
+import com.lite.shower.ui.components.CouponTileSpec
+import com.lite.shower.ui.components.CouponWidgets
 import com.lite.shower.ui.components.D2DialogSpec
 import com.lite.shower.ui.components.D4DialogSpec
 import com.lite.shower.ui.components.ModalController
@@ -25,6 +31,7 @@ import com.lite.shower.ui.components.ThemeCards
 import com.lite.shower.ui.components.UiButtons
 import com.lite.shower.ui.components.UiBtnView
 import com.lite.shower.ui.components.UiCards
+import com.lite.shower.ui.screens.CouponLogic
 import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.InkDarkPalette
 import com.lite.shower.ui.theme.ThemeManager
@@ -154,6 +161,27 @@ object SampleScreens {
                 body.addView(
                     UiCards.textCard(ctx, "一键启动，自动检查", "点击「开始热水」后，自动检测设备与定位状态，确认弹窗核对无误即可出水。按实际用水由支付宝免密结算。"),
                     vlp(ctx, DesignTokens.SAMPLE_HOME_CARD_GAP)
+                )
+                val tileModel = CouponLogic.tileModel(
+                    loggedIn = true,
+                    loading = false,
+                    result = CouponFetchResult.Success(FakeCouponData.sampleGroups())
+                )
+                val couponTile = CouponWidgets.tile(
+                    ctx,
+                    CouponTileSpec(
+                        state = tileModel.state,
+                        numberText = tileModel.numberText,
+                        subText = tileModel.subText,
+                        linkText = tileModel.linkText,
+                        onClick = {}
+                    )
+                ).apply { tag = "sample_home_coupon_tile" }
+                body.addView(
+                    couponTile,
+                    LinearLayout.LayoutParams(ctx.dp(DesignTokens.HOME_TILE_WIDTH), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = ctx.dp(DesignTokens.HOME_TILE_GAP)
+                    }
                 )
                 body.addView(
                     text(ctx, "异常重进未识别设备时，可在设备管理中重新识别", DesignTokens.TEXT_SIZE_CAPTION, colorSlot = { p -> p.textMuted }).apply { gravity = Gravity.CENTER },
@@ -327,6 +355,9 @@ object SampleScreens {
         val modal: ModalController = ModalController(context)
         private val bgScreen: LinearLayout = LinearLayout(context)
         var pointsSpec: PointsDeductSpec? = null
+        private var sampleCouponItems: List<CouponItem> = emptyList()
+        private var sampleSelectedCoupon: CouponItem? = null
+        private var sampleCouponRow: CouponRowView? = null
         val deductEnabledForSample: Boolean
             get() = pointsSpec != null && pointsSpec?.mode != PointsDeductMode.HIDDEN
         private var timerAnchorMs: Long = SystemClock.elapsedRealtime()
@@ -401,7 +432,48 @@ object SampleScreens {
                 modal.dismissOverlay(notifyCallback = false)
                 barView.setIdleState(hasDevice = true, animate = true)
             }
+            sampleCouponItems = CouponPolicy.availableItems(FakeCouponData.sampleGroups())
+            sampleSelectedCoupon = null
+            val couponRow = CouponWidgets.row(
+                context,
+                CouponLogic.d2RowSpec(
+                    fetched = true,
+                    items = sampleCouponItems,
+                    selected = null,
+                    onClick = { openSampleCouponSelector() }
+                )
+            ).apply { tag = "sample_d2_coupon_row" }
+            shell.addSlotView(couponRow, DesignTokens.MODAL_ITEM_SPACING)
+            sampleCouponRow = couponRow
             modal.showInOverlay(rootFrame, 1, shell, cancelableOutside = false, kind = "d2", onCancel = null)
+        }
+
+        private fun bindSampleCouponRow() {
+            val row = sampleCouponRow ?: return
+            row.bindSpec(
+                CouponLogic.d2RowSpec(
+                    fetched = true,
+                    items = sampleCouponItems,
+                    selected = sampleSelectedCoupon,
+                    onClick = { openSampleCouponSelector() }
+                )
+            )
+        }
+
+        private fun openSampleCouponSelector() {
+            if (modal.activeKind == "d2_selector") return
+            val spec = CouponLogic.selectorSpec(sampleCouponItems, sampleSelectedCoupon)
+            val shell = CouponWidgets.selector(
+                context,
+                spec,
+                onCancel = { if (modal.activeKind == "d2_selector") modal.popOverlay() },
+                onConfirm = { chosenIndex ->
+                    sampleSelectedCoupon = chosenIndex?.let { sampleCouponItems.getOrNull(it) }
+                    bindSampleCouponRow()
+                    if (modal.activeKind == "d2_selector") modal.popOverlay()
+                }
+            )
+            modal.pushOverlay(rootFrame, shell, cancelableOutside = false, kind = "d2_selector", onCancel = null)
         }
 
         fun showD4() {

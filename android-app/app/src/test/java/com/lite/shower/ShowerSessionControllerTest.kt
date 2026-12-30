@@ -1,8 +1,10 @@
 package com.lite.shower
 
+import com.lite.shower.data.CouponSelection
 import com.lite.shower.data.DeviceStore
 import com.lite.shower.data.PrecheckResult
 import com.lite.shower.data.RunPhase
+import com.lite.shower.data.SavedDevice
 import com.lite.shower.data.SessionClue
 import com.lite.shower.session.ActionResult
 import com.lite.shower.session.FlowMode
@@ -937,6 +939,216 @@ class ShowerSessionControllerTest {
         assertTrue(reopened.recoverOnColdStart())
         assertEquals(SessionStage.RECOVERY_UNCONFIRMED, reopened.state.value.stage)
         assertNotNull(store.loadSessionClue())
+    }
+
+    @Test
+    fun startUnlockPassesSelectedCouponToGatewayAndDefaultsToNull() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val sel = CouponSelection("P1", 6, "A1", "OLD1", "ORG1")
+
+        val netWithCoupon = FakeNetworkGateway()
+        val cWithCoupon = newController(netWithCoupon, DeviceStore(FakeKeyValueStore()), testDispatcher)
+        cWithCoupon.startPrecheck("SN_COUPON_A", attachLocation = true)
+        advanceTimeBy(10)
+        runCurrent()
+        assertTrue(cWithCoupon.confirmPrecheckAndOpenD2() is ActionResult.Accepted)
+        assertTrue(cWithCoupon.startUnlock(useIntegral = false, selectedCoupon = sel) is ActionResult.Accepted)
+        runCurrent()
+        assertEquals(1, netWithCoupon.unlockCalls.get())
+        assertEquals(sel, netWithCoupon.lastSelectedCoupon)
+        assertEquals(listOf<CouponSelection?>(sel), netWithCoupon.unlockSelectedCoupons.toList())
+
+        val netDefault = FakeNetworkGateway()
+        val cDefault = newController(netDefault, DeviceStore(FakeKeyValueStore()), testDispatcher)
+        cDefault.startPrecheck("SN_COUPON_B", attachLocation = true)
+        advanceTimeBy(10)
+        runCurrent()
+        assertTrue(cDefault.confirmPrecheckAndOpenD2() is ActionResult.Accepted)
+        assertTrue(cDefault.startUnlock() is ActionResult.Accepted)
+        runCurrent()
+        assertEquals(1, netDefault.unlockCalls.get())
+        assertNull(netDefault.lastSelectedCoupon)
+        assertEquals(listOf<CouponSelection?>(null), netDefault.unlockSelectedCoupons.toList())
+    }
+
+    @Test
+    fun startUnlockWithCouponIsStillRejectedBeforeD2AndInStopOnlyMode() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val sel = CouponSelection("P1", 7, "A1", "OLD1", "ORG1")
+
+        val netFresh = FakeNetworkGateway()
+        val cFresh = newController(netFresh, DeviceStore(FakeKeyValueStore()), testDispatcher)
+        assertTrue(cFresh.startUnlock(useIntegral = true, selectedCoupon = sel) is ActionResult.Rejected)
+        assertEquals(0, netFresh.unlockCalls.get())
+        assertTrue(netFresh.unlockSelectedCoupons.isEmpty())
+
+        val netStop = FakeNetworkGateway().apply {
+            precheckHandler = { makePrecheck(sn = it, blockers = listOf("categoryCode!=08"), goodsId = "GID_STOP") }
+        }
+        val cStop = newController(netStop, DeviceStore(FakeKeyValueStore()), testDispatcher)
+        cStop.startPrecheck("SN_COUPON_STOP", FlowMode.STOP_ONLY, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals(SessionStage.STOP_CONFIRM, cStop.state.value.stage)
+        assertTrue(cStop.startUnlock(useIntegral = true, selectedCoupon = sel) is ActionResult.Rejected)
+        assertEquals(0, netStop.unlockCalls.get())
+        assertTrue(netStop.unlockSelectedCoupons.isEmpty())
+    }
+
+    @Test
+    fun precheckSuccessBackfillsSavedDeviceCouponIdentity() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val kv = FakeKeyValueStore()
+        val store = DeviceStore(kv)
+        store.saveDevice(
+            SavedDevice(
+                sn = "SN_BF_1", name = "1316", skuId = "SKU_1", skuLabel = "1号出水口",
+                referencePrice = "0.00", goodsId = "1100790958", categoryCode = "08",
+                payment = "after", supportAppUserFinish = true,
+                lastPrecheckSummary = "预检通过 · 1号出水口", lastPrecheckAt = 1798299343175L,
+                customName = false
+            )
+        )
+        val net = FakeNetworkGateway().apply {
+            precheckHandler = { sn -> makePrecheck(sn = sn, goodsId = "1100790958").copy(orgId = "200062473") }
+        }
+        val c = newController(net, store, testDispatcher)
+        c.startPrecheck("SN_BF_1", FlowMode.NORMAL_START, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals(SessionStage.PRECHECK_PASSED, c.state.value.stage)
+        val after = DeviceStore(kv).getDevice("SN_BF_1")!!
+        assertEquals("200062473", after.orgId)
+        assertEquals("08", after.categoryCode)
+        assertEquals("1100790958", after.goodsId)
+        assertEquals("1316", after.name)
+        assertEquals("SKU_1", after.skuId)
+        assertEquals("1号出水口", after.skuLabel)
+        assertEquals("0.00", after.referencePrice)
+        assertEquals("after", after.payment)
+        assertEquals(true, after.supportAppUserFinish)
+        assertEquals("预检通过 · 1号出水口", after.lastPrecheckSummary)
+        assertEquals(1798299343175L, after.lastPrecheckAt)
+        assertEquals(false, after.customName)
+        assertEquals("SN_BF_1", store.defaultSn())
+        assertEquals("SN_BF_1", DeviceStore(kv).defaultSn())
+    }
+
+    @Test
+    fun stopOnlyPrecheckAlsoBackfillsSavedDeviceCouponIdentity() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val store = DeviceStore(FakeKeyValueStore())
+        store.saveDevice(SavedDevice("SN_STOP_BF", "设备", "SKU_1", goodsId = "G_STOP", categoryCode = "08"))
+        val net = FakeNetworkGateway().apply {
+            precheckHandler = { sn ->
+                makePrecheck(sn = sn, goodsId = "G_STOP").copy(orgId = "ORG_STOP", categoryCode = "08")
+            }
+        }
+        val c = newController(net, store, testDispatcher)
+        c.startPrecheck("SN_STOP_BF", FlowMode.STOP_ONLY, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals(SessionStage.STOP_CONFIRM, c.state.value.stage)
+        assertEquals("ORG_STOP", store.getDevice("SN_STOP_BF")!!.orgId)
+    }
+
+    @Test
+    fun precheckBlankIdentityDoesNotOverwriteExistingSavedValues() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val store = DeviceStore(FakeKeyValueStore())
+        store.saveDevice(
+            SavedDevice("SN_BLANK_1", "设备", "SKU_1", goodsId = "G_KEEP", categoryCode = "07", orgId = "ORG_KEEP")
+        )
+        val net = FakeNetworkGateway().apply {
+            precheckHandler = { sn ->
+                makePrecheck(sn = sn).copy(orgId = "", categoryCode = "", goodsId = "")
+            }
+        }
+        val c = newController(net, store, testDispatcher)
+        c.startPrecheck("SN_BLANK_1", FlowMode.NORMAL_START, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        val after = store.getDevice("SN_BLANK_1")!!
+        assertEquals("ORG_KEEP", after.orgId)
+        assertEquals("G_KEEP", after.goodsId)
+        assertEquals("07", after.categoryCode)
+        assertEquals(1, store.listDevices().size)
+    }
+
+    @Test
+    fun precheckDifferentSnDoesNotWriteSavedDevice() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val store = DeviceStore(FakeKeyValueStore())
+        store.saveDevice(SavedDevice("SN_OTHER_1", "已有设备", "SKU_1", goodsId = "G_OTHER", categoryCode = "08"))
+        val net = FakeNetworkGateway().apply {
+            precheckHandler = { sn ->
+                makePrecheck(sn = sn, goodsId = "G_NEW").copy(orgId = "ORG_NEW", categoryCode = "08")
+            }
+        }
+        val c = newController(net, store, testDispatcher)
+        c.startPrecheck("SN_NEW_1", FlowMode.NORMAL_START, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals(1, store.listDevices().size)
+        assertNull(store.getDevice("SN_NEW_1"))
+        assertEquals("", store.getDevice("SN_OTHER_1")!!.orgId)
+    }
+
+    @Test
+    fun stalePrecheckOrFailureDoesNotWriteBackIdentity() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val store = DeviceStore(FakeKeyValueStore())
+        store.saveDevice(SavedDevice("SN_STALE_1", "旧设备", "SKU_1", goodsId = "G_STALE", categoryCode = "08"))
+        val gate = CompletableDeferred<PrecheckResult>()
+        val net = FakeNetworkGateway().apply {
+            precheckHandler = { sn ->
+                when (sn) {
+                    "SN_STALE_1" -> gate.await()
+                    "SN_FAIL_1" -> throw IllegalStateException("boom")
+                    else -> makePrecheck(sn = sn, goodsId = "G_FRESH").copy(orgId = "ORG_FRESH")
+                }
+            }
+        }
+        val c = newController(net, store, testDispatcher)
+        c.startPrecheck("SN_STALE_1", FlowMode.NORMAL_START, attachLocation = false)
+        runCurrent()
+        c.startPrecheck("SN_FRESH_1", FlowMode.NORMAL_START, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals("SN_FRESH_1", c.state.value.sn)
+        gate.complete(makePrecheck(sn = "SN_STALE_1", goodsId = "G_STALE").copy(orgId = "ORG_STALE"))
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals("", store.getDevice("SN_STALE_1")!!.orgId)
+
+        c.startPrecheck("SN_FAIL_1", FlowMode.NORMAL_START, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals(SessionStage.PRECHECK_BLOCKED, c.state.value.stage)
+        assertEquals("", store.getDevice("SN_STALE_1")!!.orgId)
+        assertNull(store.getDevice("SN_FAIL_1"))
+    }
+
+    @Test
+    fun addFlowSaveSelectedDeviceStillUpsertsPrecheckOrgId() = sessionTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val store = DeviceStore(FakeKeyValueStore())
+        val net = FakeNetworkGateway().apply {
+            precheckHandler = { sn ->
+                makePrecheck(sn = sn, goodsId = "G_ADD").copy(orgId = "ORG_ADD", categoryCode = "08")
+            }
+        }
+        val c = newController(net, store, testDispatcher)
+        c.startPrecheck("SN_ADD_1", FlowMode.ADD_DEVICE, attachLocation = false)
+        advanceTimeBy(10)
+        runCurrent()
+        assertEquals(SessionStage.PRECHECK_PASSED, c.state.value.stage)
+        assertTrue(c.saveSelectedDeviceFromPrecheck(setAsDefault = true))
+        val saved = store.getDevice("SN_ADD_1")!!
+        assertEquals("ORG_ADD", saved.orgId)
+        assertEquals("08", saved.categoryCode)
+        assertEquals("G_ADD", saved.goodsId)
+        assertEquals("SN_ADD_1", store.defaultSn())
     }
 }
 

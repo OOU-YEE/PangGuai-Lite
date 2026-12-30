@@ -60,7 +60,7 @@ class ControllerCheckActivity : AppCompatActivity() {
         var remoteEndBlock: suspend () -> Pair<Boolean, String> = { Pair(true, "远程结束请求已受理（请确认现场已停止出水）") }
 
         override suspend fun precheck(sn: String, onLog: (String) -> Unit) = precheckBlock(sn)
-        override suspend fun unlockOnce(pre: PrecheckResult, skuId: String, lat: Double, lng: Double, onLog: (String) -> Unit, useIntegral: Boolean): Pair<Boolean, String> {
+        override suspend fun unlockOnce(pre: PrecheckResult, skuId: String, lat: Double, lng: Double, onLog: (String) -> Unit, useIntegral: Boolean, selectedCoupon: com.lite.shower.data.CouponSelection?): Pair<Boolean, String> {
             unlockCount.incrementAndGet()
             delay(120)
             return Pair(true, "FAKE_MSG_01|FAKE_ORDER_01")
@@ -156,7 +156,7 @@ class ControllerCheckActivity : AppCompatActivity() {
             val netGate = FakeNet()
             val slowNet = object : ShowerNetworkGateway by netGate {
                 override suspend fun precheck(sn: String, onLog: (String) -> Unit) = demoPre(sn)
-                override suspend fun unlockOnce(pre: PrecheckResult, skuId: String, lat: Double, lng: Double, onLog: (String) -> Unit, useIntegral: Boolean): Pair<Boolean, String> {
+                override suspend fun unlockOnce(pre: PrecheckResult, skuId: String, lat: Double, lng: Double, onLog: (String) -> Unit, useIntegral: Boolean, selectedCoupon: com.lite.shower.data.CouponSelection?): Pair<Boolean, String> {
                     netGate.unlockCount.incrementAndGet()
                     unlockGate.await()
                     return Pair(true, "MSG_X|ORD_X")
