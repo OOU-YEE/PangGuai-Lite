@@ -9,7 +9,7 @@ import java.math.RoundingMode
  * P1 积分模块纯逻辑（无 Android View / org.json 依赖，供 JVM 直接单测）。
  * 口径约束：
  * - 账户约合金额首选服务端 user/balance.integralAmount，客户端绝不用 /400 冒充账户余额折算；
- * - /400 scale=2 HALF_UP 仅作「今日还可赚」等统计估算兜底；
+ * - /400 scale=2 HALF_UP 仅作统计估算兜底；
  * - 任何失败 fail-safe：积分「—」、签到状态 null（未知），绝不把失败当 0 积分或已签到。
  */
 object PointsLogic {
@@ -23,7 +23,7 @@ object PointsLogic {
         return if (decimal.signum() >= 0) t else null
     }
 
-    /** 仅用于统计项（如今日待获得积分折算参考），不得用于账户余额约合金额。 */
+    /** 仅用于统计项折算参考，不得用于账户余额约合金额。 */
     fun fallbackStatYuan(points: Long): String {
         if (points < 0L) return "0.00"
         return BigDecimal.valueOf(points)
@@ -174,20 +174,20 @@ object PointsLogic {
     fun shouldShowCenterRetry(s: PointsSnapshot): Boolean =
         !s.loading && !s.dailyStatsLoading && s.loggedIn && (s.balanceFailed || s.signedToday == null || s.dailyStatsFailed)
 
+    const val CENTER_DAILY_NOTE: String =
+        "注：明细为今日积分日统计口径（非逐笔流水），余额与签到以服务端为准。"
+
     fun centerDailyRows(s: PointsSnapshot): List<PointsDailyRowModel> {
         val list = mutableListOf<PointsDailyRowModel>()
         when {
             !s.dailyStatsFailed && s.dailyEarned != null && s.dailyUnearned != null -> {
                 list.add(PointsDailyRowModel(true, "今日已获积分", "日统计累计入账", "+${s.dailyEarned}", "points_daily_earned_row"))
-                list.add(PointsDailyRowModel(true, "今日待获积分", "完成任务可再获得", "${s.dailyUnearned}", "points_daily_unearned_row"))
             }
             (s.loading || s.dailyStatsLoading) && s.dailyEarned == null && !s.dailyStatsFailed -> {
                 list.add(PointsDailyRowModel(true, "今日已获积分", "加载中…", "—", "points_daily_earned_loading_row"))
-                list.add(PointsDailyRowModel(true, "今日待获积分", "加载中…", "—", "points_daily_unearned_loading_row"))
             }
             else -> {
                 list.add(PointsDailyRowModel(true, "今日已获积分", "日统计加载失败", "—", "points_daily_earned_fallback_row"))
-                list.add(PointsDailyRowModel(true, "今日待获积分", "日统计加载失败", "—", "points_daily_unearned_fallback_row"))
             }
         }
         if (!s.cumulateIntegralText.isNullOrBlank() && s.balanceLoaded && !s.balanceFailed) {
@@ -195,9 +195,6 @@ object PointsLogic {
         }
         return list
     }
-
-    fun shouldShowDailyEstimateNote(s: PointsSnapshot): Boolean =
-        !s.loading && !s.dailyStatsLoading && s.dailyUnearned != null && !s.dailyStatsFailed
 }
 
 data class PointsDailyStatsValue(

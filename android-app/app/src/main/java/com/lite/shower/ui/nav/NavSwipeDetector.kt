@@ -263,16 +263,20 @@ object NavDragPolicy {
 /**
  * 一次跟手会话：持有真实 top/lower 两个 View 与完成/放弃回调。
  * 视图只做 translationX 变化（alpha 恒 1），文字全程 1:1 渲染。
+ * onProgress（T12）：每帧按 DragFrame.progress 回调（含 settle 补完/弹回帧与 abort 归零帧），
+ * 供接线层驱动 dock 跟手淡出；BACK / BACK_RIGHT 不传（默认 null）。
  */
 class DragSession(
     val topView: View,
     val lowerView: View,
     private val onCommitAction: () -> Unit,
-    private val onAbortAction: () -> Unit
+    private val onAbortAction: () -> Unit,
+    private val onProgress: ((Float) -> Unit)? = null
 ) {
     internal fun applyFrame(frame: DragFrame) {
         topView.translationX = frame.topTx
         lowerView.translationX = frame.lowerTx
+        onProgress?.invoke(frame.progress)
     }
 
     internal fun commit() = onCommitAction()

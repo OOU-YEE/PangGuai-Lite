@@ -22,4 +22,10 @@ object ControlBarRevealPolicy {
         previous == null || previous == ShellBarMode.HIDDEN -> ControlBarRevealAction.FADE_IN
         else -> ControlBarRevealAction.SHOW
     }
+
+    /**
+     * T12：主页右滑进设置跟手期间底部轨道随进度淡出（p=0→1 时 alpha=1→0），线性、钳制 [0,1]。
+     * 与 NavDragPolicy.frameAt 的 progress 同源；不做 p>0 即隐藏，避免捕获首帧硬切。
+     */
+    fun dragFollowAlpha(progress: Float): Float = 1f - progress.coerceIn(0f, 1f)
 }

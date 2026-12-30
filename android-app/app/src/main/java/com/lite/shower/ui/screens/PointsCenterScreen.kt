@@ -101,7 +101,7 @@ class PointsCenterScreen(
             onCtaClick = { onPrimaryAction(model) }
         )
         rebuildStatsRows(snap)
-        footerNoteView?.text = buildDailyNote(snap)
+        footerNoteView?.text = buildDailyNote()
         retryBtn?.visibility = if (PointsLogic.shouldShowCenterRetry(snap)) {
             android.view.View.VISIBLE
         } else {
@@ -129,7 +129,7 @@ class PointsCenterScreen(
         content.addView(group, context.uiVlp(4))
 
         val footer = context.uiText(
-            buildDailyNote(initialSnap),
+            buildDailyNote(),
             DesignTokens.TEXT_SIZE_CAPTION,
             lineHeightDp = 18f,
             colorSlot = { it.textMuted }
@@ -171,14 +171,7 @@ class PointsCenterScreen(
         }
     }
 
-    private fun buildDailyNote(snap: PointsSnapshot): String {
-        val base = "注：明细为今日积分日统计口径（非逐笔流水），余额与签到以服务端为准。"
-        val unearned = snap.dailyUnearned
-        return if (unearned != null && PointsLogic.shouldShowDailyEstimateNote(snap)) {
-            val est = PointsLogic.fallbackStatYuan(unearned.toLong())
-            "$base 今日待获积分按 1 元=400 积分估算约合 $est 元（仅估算，非承诺）。"
-        } else base
-    }
+    private fun buildDailyNote(): String = PointsLogic.CENTER_DAILY_NOTE
 
     private fun onPrimaryAction(model: CenterCardModel) {
         if (model.ctaText == "去登录") {

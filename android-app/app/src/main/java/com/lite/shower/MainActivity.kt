@@ -1045,10 +1045,14 @@ class MainActivity : AppCompatActivity() {
         settings.render(controller.state.value)
         prebuiltSettings = settings
         val homeView = home.rootView
+        // T12：仅 OPEN_SETTINGS 跟手路径接入 dock 淡出（startBackDrag 不传 onProgress）。
+        controlBarHost.startDragFollow()
         return DragSession(
             topView = settingsView,
             lowerView = homeView,
+            onProgress = { p -> controlBarHost.updateDragFollow(p) },
             onCommitAction = {
+                controlBarHost.endDragFollow()
                 if (prebuiltSettings === settings) prebuiltSettings = null
                 homeView.translationX = 0f
                 router.adoptPush(AppRoute.SETTINGS, settings, TAG_SETTINGS, NavTransition.SLIDE_LEFT)
@@ -1056,6 +1060,7 @@ class MainActivity : AppCompatActivity() {
                 renderChrome(controller.state.value)
             },
             onAbortAction = {
+                controlBarHost.endDragFollow()
                 if (prebuiltSettings === settings) prebuiltSettings = null
                 homeView.translationX = 0f
                 screenContainer.removeView(settingsView)

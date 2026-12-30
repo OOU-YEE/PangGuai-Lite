@@ -52,30 +52,74 @@ class PointsR3LogicTest {
     fun centerDailyRowsDistinguishInFlightFailureAndSuccessWithoutFakeZero() {
         val base = PointsSnapshot(loggedIn = true, balanceLoaded = true, cumulateIntegralText = "1250")
         val inFlight = PointsLogic.centerDailyRows(base.copy(loading = true))
-        assertEquals(3, inFlight.size)
+        assertEquals(2, inFlight.size)
         assertEquals("加载中…", inFlight[0].subtitle)
         assertEquals("—", inFlight[0].value)
-        assertEquals("加载中…", inFlight[1].subtitle)
-        assertEquals("—", inFlight[1].value)
-        assertEquals("1250", inFlight[2].value)
-        assertFalse(PointsLogic.shouldShowDailyEstimateNote(base.copy(loading = true, dailyUnearned = 36)))
+        assertEquals("累计积分", inFlight[1].title)
+        assertEquals("1250", inFlight[1].value)
+        assertEquals("points_cumulate_row", inFlight[1].tag)
         val baseDoneStatsSlow = base.copy(loading = false, dailyStatsLoading = true, dailyStatsFailed = false)
         assertEquals("加载中…", PointsLogic.centerDailyRows(baseDoneStatsSlow)[0].subtitle)
         assertFalse(PointsLogic.shouldShowCenterRetry(baseDoneStatsSlow))
-        assertFalse(PointsLogic.shouldShowDailyEstimateNote(baseDoneStatsSlow.copy(dailyUnearned = 36)))
 
         val failed = PointsLogic.centerDailyRows(base.copy(loading = false, dailyStatsFailed = true))
+        assertEquals(2, failed.size)
         assertEquals("日统计加载失败", failed[0].subtitle)
         assertEquals("—", failed[0].value)
-        assertEquals("日统计加载失败", failed[1].subtitle)
-        assertEquals("—", failed[1].value)
-        assertFalse(PointsLogic.shouldShowDailyEstimateNote(base.copy(dailyUnearned = 36, dailyStatsFailed = true)))
+        assertEquals("累计积分", failed[1].title)
+        assertEquals("1250", failed[1].value)
+        assertEquals("points_cumulate_row", failed[1].tag)
 
         val ok = PointsLogic.centerDailyRows(base.copy(loading = false, dailyEarned = 12, dailyUnearned = 36))
+        assertEquals(2, ok.size)
         assertEquals("日统计累计入账", ok[0].subtitle)
         assertEquals("+12", ok[0].value)
-        assertEquals("36", ok[1].value)
-        assertTrue(PointsLogic.shouldShowDailyEstimateNote(base.copy(dailyUnearned = 36)))
+        assertEquals("points_daily_earned_row", ok[0].tag)
+        assertEquals("累计积分", ok[1].title)
+        assertEquals("1250", ok[1].value)
+        assertEquals("points_cumulate_row", ok[1].tag)
+        assertTrue(ok.none { it.title == "今日待获积分" })
+    }
+
+    @Test
+    fun centerDailyRowsNeverEmitsUnearnedRowInAllStates() {
+        val noCumulate = PointsSnapshot(loggedIn = true, balanceLoaded = false)
+        val loadingRow = PointsLogic.centerDailyRows(noCumulate.copy(loading = true))
+        assertEquals(1, loadingRow.size)
+        assertEquals("points_daily_earned_loading_row", loadingRow[0].tag)
+        val failedRow = PointsLogic.centerDailyRows(noCumulate.copy(dailyStatsFailed = true))
+        assertEquals(1, failedRow.size)
+        assertEquals("points_daily_earned_fallback_row", failedRow[0].tag)
+        val okRow = PointsLogic.centerDailyRows(noCumulate.copy(dailyEarned = 12, dailyUnearned = 36))
+        assertEquals(1, okRow.size)
+        assertEquals("points_daily_earned_row", okRow[0].tag)
+
+        val withCumulate = PointsSnapshot(loggedIn = true, balanceLoaded = true, cumulateIntegralText = "1250")
+        val states = listOf(
+            withCumulate.copy(loading = true),
+            withCumulate.copy(dailyStatsFailed = true),
+            withCumulate.copy(dailyEarned = 12, dailyUnearned = 36)
+        )
+        states.forEach { snap ->
+            val rows = PointsLogic.centerDailyRows(snap)
+            assertEquals(2, rows.size)
+            assertEquals("points_cumulate_row", rows[1].tag)
+        }
+        (listOf(loadingRow, failedRow, okRow) + states.map { PointsLogic.centerDailyRows(it) }).forEach { rows ->
+            assertTrue(rows.none { it.title == "今日待获积分" })
+            assertTrue(rows.none { it.tag.startsWith("points_daily_unearned") })
+        }
+    }
+
+    @Test
+    fun centerDailyNoteIsBaseSentenceWithoutEstimate() {
+        assertEquals(
+            "注：明细为今日积分日统计口径（非逐笔流水），余额与签到以服务端为准。",
+            PointsLogic.CENTER_DAILY_NOTE
+        )
+        assertFalse(PointsLogic.CENTER_DAILY_NOTE.contains("待获"))
+        assertFalse(PointsLogic.CENTER_DAILY_NOTE.contains("400"))
+        assertFalse(PointsLogic.CENTER_DAILY_NOTE.contains("估算"))
     }
 
     @Test
