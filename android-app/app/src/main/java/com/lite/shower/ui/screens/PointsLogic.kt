@@ -74,11 +74,104 @@ object PointsLogic {
 
     const val DEDUCT_DIAG_TAG = "PointsDeductDiag"
 
+    /** 诊断文本字段长度上限（先单行折叠再截断；仅诊断日志，不影响生产解析/错误文案）。 */
+    const val DIAG_RAW_VALUE_MAX_LEN = 64
+    const val DIAG_MSG_MAX_LEN = 120
+
     /** 对齐原版 IntegralLimitRule：字段缺失或 JSON null 视为 true；显式 false 才判 false。 */
     fun resolveIsUserIntegral(fieldMissingOrNull: Boolean, presentValue: Boolean): Boolean =
         if (fieldMissingOrNull) true else presentValue
 
-    /** limitRule 诊断日志输入（只装白名单字段，原始 data 不落盘）。 */
+    /** isUserIntegral 字段解析结果：四态元数据 + 诊断派生值（生产解析与 debug 诊断共用）。 */
+    data class IsUserIntegralFields(
+        val dataPresent: Boolean,
+        val hasField: Boolean,
+        val isNull: Boolean,
+        val rawType: String,
+        val rawValue: String,
+        val resolved: Boolean
+    )
+
+    /**
+     * isUserIntegral 唯一解析来源（纯函数，无 Android View / org.json 依赖）。
+     * Map 约定：键缺失 = 字段缺失；键存在且值为 null = JSON null（调用方必须先把 JSONObject.NULL 归一为 Kotlin null）。
+     * - fields == null（无 data）/ 键缺失 / 值为 null（JSON null）→ true；
+     * - Boolean → 原值；String → 仅 equals("true", ignoreCase = true) 为 true（不 trim）；
+     * - Number / 嵌套对象 / 数组 / 其他类型 → 保守 false（沿用 optBoolean fallback 行为）；
+     * - 只读 isUserIntegral，不读取 userIntegral / hzIsUserIntegral 等真实响应键。
+     */
+    fun resolveIsUserIntegralFields(fields: Map<String, Any?>?): IsUserIntegralFields {
+        if (fields == null) {
+            return IsUserIntegralFields(false, false, false, "no-data", "", true)
+        }
+        if (!fields.containsKey("isUserIntegral")) {
+            return IsUserIntegralFields(true, false, false, "absent", "", true)
+        }
+        val raw = fields["isUserIntegral"]
+        if (raw == null) {
+            return IsUserIntegralFields(true, true, true, "null", "null", true)
+        }
+        val typeName = typeNameOf(raw)
+        val resolved = when (raw) {
+            is Boolean -> resolveIsUserIntegral(fieldMissingOrNull = false, presentValue = raw)
+            is String -> resolveIsUserIntegral(
+                fieldMissingOrNull = false,
+                presentValue = raw.equals("true", ignoreCase = true)
+            )
+            else -> false
+        }
+        val rawValue = when (raw) {
+            is Boolean, is String, is Number -> diagSafeText(raw.toString(), DIAG_RAW_VALUE_MAX_LEN)
+            else -> typeName
+        }
+        return IsUserIntegralFields(true, true, false, typeName, rawValue, resolved)
+    }
+
+    /** 诊断白名单字段原始值：缺失/JSON null → ""；Boolean/String/Number → 折叠+限长；其他类型仅类型名。 */
+    internal fun diagFieldRawValue(fields: Map<String, Any?>?, key: String): String {
+        if (fields == null || !fields.containsKey(key)) return ""
+        val raw = fields[key] ?: return ""
+        return when (raw) {
+            is Boolean, is String, is Number -> diagSafeText(raw.toString(), DIAG_RAW_VALUE_MAX_LEN)
+            else -> typeNameOf(raw)
+        }
+    }
+
+    private fun typeNameOf(raw: Any): String =
+        raw.javaClass.simpleName?.takeIf { it.isNotBlank() } ?: "unknown"
+
+    /**
+     * limitRule 诊断行输入构建（生产 limitRule 与 debug 诊断共用同一纯函数解析结果）。
+     * - dataKeys：全部顶层响应键名（仅键名、无键值；保持响应键序不排序，键名内 \r\n\t 折叠为单空格）；
+     * - 值字段仅白名单：isUserIntegral / integralTotal / minUsageCount，原始 data 不落盘。
+     */
+    fun limitRuleDiag(
+        versionName: String,
+        code: Int?,
+        msg: String,
+        fields: Map<String, Any?>?
+    ): LimitRuleDiag {
+        val flag = resolveIsUserIntegralFields(fields)
+        return LimitRuleDiag(
+            versionName = versionName,
+            code = code,
+            msg = msg,
+            dataIsObject = fields != null,
+            dataKeys = fields?.keys?.map { singleLine(it) } ?: emptyList(),
+            flagHas = flag.hasField,
+            flagNull = flag.isNull,
+            flagRawType = flag.rawType,
+            flagRawValue = flag.rawValue,
+            integralTotalRaw = diagFieldRawValue(fields, "integralTotal"),
+            minUsageCountRaw = diagFieldRawValue(fields, "minUsageCount"),
+            resolvedIsUserIntegral = flag.resolved
+        )
+    }
+
+    /**
+     * limitRule 诊断日志输入：dataKeys 为全部顶层键名（仅键名、无值），值字段仅白名单且已脱敏限长；
+     * flagRawType/flagRawValue 等由 resolveIsUserIntegralFields 同源派生。
+     */
     data class LimitRuleDiag(
         val versionName: String,
         val code: Int?,
@@ -94,13 +187,14 @@ object PointsLogic {
         val resolvedIsUserIntegral: Boolean
     )
 
-    /** limitRule 诊断日志行（单行；msg 换行折叠为空格）。 */
+    /** limitRule 诊断日志行（单行：各文本字段折叠 \r\n\t 并截断；极短值保持原样）。 */
     fun limitRuleDiagLine(d: LimitRuleDiag): String =
-        "limitRule version=${d.versionName} code=${d.code} msg=${singleLine(d.msg)} " +
-            "dataObj=${d.dataIsObject} dataKeys=[${d.dataKeys.joinToString(",")}] " +
+        "limitRule version=${d.versionName} code=${d.code} msg=${diagSafeText(d.msg, DIAG_MSG_MAX_LEN)} " +
+            "dataObj=${d.dataIsObject} dataKeys=[${d.dataKeys.joinToString(",") { diagSafeText(it, DIAG_RAW_VALUE_MAX_LEN) }}] " +
             "flag.has=${d.flagHas} flag.null=${d.flagNull} flag.type=${d.flagRawType} " +
-            "flag.value=${d.flagRawValue} integralTotal=${d.integralTotalRaw} " +
-            "minUsageCount=${d.minUsageCountRaw} resolved=${d.resolvedIsUserIntegral}"
+            "flag.value=${diagSafeText(d.flagRawValue, DIAG_RAW_VALUE_MAX_LEN)} " +
+            "integralTotal=${diagSafeText(d.integralTotalRaw, DIAG_RAW_VALUE_MAX_LEN)} " +
+            "minUsageCount=${diagSafeText(d.minUsageCountRaw, DIAG_RAW_VALUE_MAX_LEN)} resolved=${d.resolvedIsUserIntegral}"
 
     /** checkUserIsRisk 诊断日志输入（原始值仅在 Boolean 时透出）。 */
     data class RiskDiag(
@@ -112,12 +206,22 @@ object PointsLogic {
         val parsedValue: Boolean?
     )
 
-    /** checkUserIsRisk 诊断日志行（单行）。 */
+    /** checkUserIsRisk 诊断日志行（单行：msg/data.value 折叠 \r\n\t 并截断）。 */
     fun riskDiagLine(d: RiskDiag): String =
-        "risk code=${d.code} msg=${singleLine(d.msg)} data.type=${d.dataRawType} " +
-            "data.value=${d.dataRawValue} parsed.ok=${d.parsedOk} parsed.value=${d.parsedValue}"
+        "risk code=${d.code} msg=${diagSafeText(d.msg, DIAG_MSG_MAX_LEN)} data.type=${d.dataRawType} " +
+            "data.value=${diagSafeText(d.dataRawValue, DIAG_RAW_VALUE_MAX_LEN)} parsed.ok=${d.parsedOk} parsed.value=${d.parsedValue}"
 
-    private fun singleLine(text: String): String = text.replace("\r", " ").replace("\n", " ")
+    private val DIAG_BREAK_RUN = Regex("[\\r\\n\\t]+")
+
+    /** 诊断单行折叠：连续 \r、\n、\t 折叠为单个空格；保留普通空格、不 trim。 */
+    internal fun singleLine(text: String): String = DIAG_BREAK_RUN.replace(text, " ")
+
+    /** 诊断文本先单行折叠再按上限截断：超长输出前 maxLen-1 字符 + "…"（总长 ≤ maxLen）。 */
+    internal fun diagSafeText(text: String, maxLen: Int): String {
+        val folded = singleLine(text)
+        if (folded.length <= maxLen) return folded
+        return folded.take(maxLen - 1) + "…"
+    }
 
     /** 风控 fail-closed：只有明确请求成功且 isRisk=false 才开启；接口失败/超时/null 一律 BLOCKED 强制回关。 */
     fun deductModeAfterRiskCheck(requestOk: Boolean, isRisk: Boolean?): PointsDeductMode =

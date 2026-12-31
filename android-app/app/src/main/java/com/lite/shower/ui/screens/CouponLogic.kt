@@ -175,6 +175,15 @@ object CouponLogic {
     }
 
     fun selectionFor(chosen: CouponItem?): CouponSelection? = chosen?.let { CouponPolicy.selectionOf(it) }
+
+    /**
+     * 优惠券身份字段归一（orgId/categoryCode/goodsId 共用）：
+     * trim 后字面量 "null" 视为空串，其余保留 trim 结果；与主页 P4 归一、CouponDataSource 口径一致。
+     */
+    fun normalizeCouponIdentity(raw: String?): String {
+        val trimmed = raw.orEmpty().trim()
+        return if (trimmed == "null") "" else trimmed
+    }
 }
 
 data class HomeCouponSnapshot(
@@ -212,10 +221,7 @@ class HomeCouponFetchController(
     var fetchGeneration: Int = 0
         private set
 
-    private fun normalizeIdentity(raw: String?): String {
-        val trimmed = raw.orEmpty().trim()
-        return if (trimmed == "null") "" else trimmed
-    }
+    private fun normalizeIdentity(raw: String?): String = CouponLogic.normalizeCouponIdentity(raw)
 
     private fun hasPending(key: String): Boolean =
         pendingRequestKey == key && pendingGeneration == fetchGeneration

@@ -56,6 +56,27 @@ class Phase5VisualFixLogicTest {
     }
 
     @Test
+    fun couponItemWidthsShrinkToCardInnerWidthOn360AndCapAt318OnWideScreens() {
+        val density = 3.0f
+        val pagePad = px(16f, density)
+        val groupPad = px(20f, density)
+
+        fun cardInner(screenDp: Int): Int = px(screenDp.toFloat(), density) - 2 * pagePad - 2 * groupPad
+
+        // 360dp：卡片内宽 288dp = 864px，券项收缩到内宽
+        assertEquals(864, cardInner(360))
+        assertEquals(864, AdaptiveWidthLogic.targetWidthPx(318, cardInner(360), density))
+        // 390dp：规格宽 318dp = 954px，券项保持 318dp
+        assertEquals(954, cardInner(390))
+        assertEquals(954, AdaptiveWidthLogic.targetWidthPx(318, cardInner(390), density))
+        // 411dp：宽屏保持 318dp 上限，不溢出卡片
+        assertEquals(1017, cardInner(411))
+        assertEquals(954, AdaptiveWidthLogic.targetWidthPx(318, cardInner(411), density))
+        // UNSPECIFIED（availablePx=0）回落规格宽
+        assertEquals(954, AdaptiveWidthLogic.targetWidthPx(318, 0, density))
+    }
+
+    @Test
     fun themePreviewColumnsStayAtSpecOn390AndShrinkOn387_7And360() {
         val density = 3.25f
         val pagePad = px(16f, density)

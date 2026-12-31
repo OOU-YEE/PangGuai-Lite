@@ -69,9 +69,9 @@ class CouponCenterScreen(
     fun load(force: Boolean = false) {
         val token = tokenProvider().trim()
         val device = deviceStore.defaultDevice()
-        val org = device?.orgId.orEmpty().trim()
-        val cat = device?.categoryCode.orEmpty().trim()
-        val goods = device?.goodsId.orEmpty().trim()
+        val org = CouponLogic.normalizeCouponIdentity(device?.orgId)
+        val cat = CouponLogic.normalizeCouponIdentity(device?.categoryCode)
+        val goods = CouponLogic.normalizeCouponIdentity(device?.goodsId)
         val key = "$token|$org|$cat|$goods"
         if (token.isEmpty()) {
             if (lastLoadKey == key && uiState == CouponCenterUiState.NotLoggedIn) return

@@ -375,7 +375,8 @@ class CouponRowView(context: Context) : LinearLayout(context) {
 }
 
 /**
- * Comp/CouponItem（Pixso 43:2018）：318 宽 HUG、r12、p.surfaceInput、pad 16，只读无任何业务 CTA。
+ * Comp/CouponItem（Pixso 43:2018）：设计规格 318 宽上限 HUG、r12、p.surfaceInput、pad 16，只读无任何业务 CTA。
+ * 宽度随父容器可用宽自适应（318dp 为上限，窄屏收缩），高度始终 HUG。
  * SELECTABLE 模式左侧 20dp 单选圆标；DISPLAY 不创建圆标不留占位；DISPLAY 一律不可点。
  */
 class CouponItemView(context: Context) : LinearLayout(context) {
@@ -444,7 +445,8 @@ class CouponItemView(context: Context) : LinearLayout(context) {
         val pad = context.dp(DesignTokens.COUPON_ITEM_PADDING)
         setPadding(pad, pad, pad, pad)
         clipToOutline = true
-        layoutParams = MarginLayoutParams(context.dp(DesignTokens.POINTS_DEDUCT_WIDTH), LayoutParams.WRAP_CONTENT)
+        // 宽度以设计规格 318dp 为上限、由 onMeasure 随父可用宽收缩；父容器决定权威可用宽度。
+        layoutParams = MarginLayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
         val faceColumn = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -549,7 +551,14 @@ class CouponItemView(context: Context) : LinearLayout(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val targetW = context.dp(DesignTokens.POINTS_DEDUCT_WIDTH)
+        val specMode = View.MeasureSpec.getMode(widthMeasureSpec)
+        val specSize = View.MeasureSpec.getSize(widthMeasureSpec)
+        val availablePx = if (specMode == View.MeasureSpec.UNSPECIFIED) 0 else specSize
+        val targetW = AdaptiveWidthLogic.targetWidthPx(
+            desiredDp = DesignTokens.POINTS_DEDUCT_WIDTH,
+            availablePx = availablePx,
+            density = resources.displayMetrics.density
+        )
         super.onMeasure(
             View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)

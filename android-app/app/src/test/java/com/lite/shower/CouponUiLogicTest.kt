@@ -1219,9 +1219,11 @@ class CouponUiLogicTest {
         var disposed = false
         val fetchGate = CompletableDeferred<CouponFetchResult>()
         var fetchCalls = 0
+        val fetchArgs = mutableListOf<Triple<String, String, String>>()
         val source = object : CouponDataSource {
             override suspend fun fetchCoupons(orgId: String, categoryCode: String, goodsId: String): CouponFetchResult {
                 fetchCalls++
+                fetchArgs.add(Triple(orgId, categoryCode, goodsId))
                 return if (fetchCalls == 1) fetchGate.await() else CouponFetchResult.Success(sampleGroups())
             }
         }
@@ -1261,6 +1263,7 @@ class CouponUiLogicTest {
         advanceUntilIdle()
         assertEquals(2, fetchCalls)
         assertEquals(1, resolverCalls)
+        assertEquals(Triple("200062473", "08", "1100790958"), fetchArgs[1])
         assertFalse(controller.homeCoupon.loading)
         val tile = CouponLogic.tileModel(controller.homeCoupon.loggedIn, controller.homeCoupon.loading, controller.homeCoupon.result)
         assertEquals(CouponTileState.AVAILABLE, tile.state)
@@ -1471,6 +1474,49 @@ class CouponUiLogicTest {
         val tile = CouponLogic.tileModel(controller.homeCoupon.loggedIn, controller.homeCoupon.loading, controller.homeCoupon.result)
         assertEquals(CouponTileState.AVAILABLE, tile.state)
         assertEquals("2", tile.numberText)
+    }
+
+    // ---------- F3-1: 优惠券身份字段归一（批次 1） ----------
+
+    @Test
+    fun normalizeCouponIdentityTreatsBlankAndLiteralNullAsEmpty() {
+        assertEquals("", CouponLogic.normalizeCouponIdentity(null))
+        assertEquals("", CouponLogic.normalizeCouponIdentity(""))
+        assertEquals("", CouponLogic.normalizeCouponIdentity("   "))
+        assertEquals("", CouponLogic.normalizeCouponIdentity("null"))
+        assertEquals("", CouponLogic.normalizeCouponIdentity(" null "))
+        assertEquals("", CouponLogic.normalizeCouponIdentity("\t null \n"))
+        // 字面量 "null" 与空串等价（trim 后）
+        assertEquals(
+            CouponLogic.normalizeCouponIdentity(""),
+            CouponLogic.normalizeCouponIdentity("null")
+        )
+        // 正常值保持 trim 结果；大小写敏感口径与既有 P4 归一一致
+        assertEquals("200062473", CouponLogic.normalizeCouponIdentity(" 200062473 "))
+        assertEquals("08", CouponLogic.normalizeCouponIdentity("08"))
+        assertEquals("1100790958", CouponLogic.normalizeCouponIdentity("1100790958"))
+        assertEquals("NULL", CouponLogic.normalizeCouponIdentity("NULL"))
+    }
+
+    @Test
+    fun whitespaceWrappedNullIdentityFieldsAreNormalizedBeforeFetch() = runTest {
+        val source = CountingSource { CouponFetchResult.Success(sampleGroups()) }
+        val controller = HomeCouponFetchController(
+            scopeProvider = { this },
+            hasDefaultDevice = { true },
+            deviceProvider = {
+                legacyDevice(goods = " 1100790958 ").copy(orgId = " null ", categoryCode = " null ")
+            },
+            tokenProvider = { "T1" },
+            nowMsProvider = { 1_000L },
+            sourceProvider = { source },
+            disposedProvider = { false },
+            debugOverrideActive = { true }
+        )
+        controller.refreshCoupons(force = true)
+        advanceUntilIdle()
+        assertEquals(Triple("", "", "1100790958"), source.args.single())
+        assertEquals("||1100790958", controller.homeCoupon.identityKey)
     }
 
     // ---------- F3: FixLogic 前缀 ----------

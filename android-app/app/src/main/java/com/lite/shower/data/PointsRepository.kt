@@ -46,6 +46,21 @@ data class LimitRuleData(
     val minUsageCount: Int
 )
 
+/**
+ * 把 limitRule 响应 data 一次性快照为纯 Map（供 PointsLogic 纯函数解析，org.json 不进入纯逻辑）。
+ * - o == null（无 data）→ null；
+ * - 每个键：JSON null 归一为 Kotlin null（先 has + !isNull 判定，规避 org.json isNull 对缺失键也返回 true 的陷阱）；
+ * - 键序保持 keys() 迭代顺序（真机 org.json 为 LinkedHashMap），不排序。
+ */
+internal fun limitRuleFields(o: JSONObject?): Map<String, Any?>? {
+    if (o == null) return null
+    val snapshot = LinkedHashMap<String, Any?>()
+    o.keys().forEach { key ->
+        snapshot[key] = if (o.has(key) && !o.isNull(key)) o.opt(key) else null
+    }
+    return snapshot
+}
+
 interface PointsDataSource {
     suspend fun userBalance(token: String): PointsFetch<UserBalanceData>
     suspend fun todaySignIn(token: String): PointsFetch<Boolean>
@@ -191,39 +206,13 @@ class QiekjPointsDataSource(
     private fun logLimitRuleDiag(r: ApiResult) {
         if (!BuildConfig.DEBUG) return
         runCatching {
-            val o = r.dataObj
-            val flagHas = o?.has("isUserIntegral") == true
-            val flagNull = flagHas && o!!.isNull("isUserIntegral")
-            val flagRaw = o?.takeIf { it.has("isUserIntegral") && !it.isNull("isUserIntegral") }?.opt("isUserIntegral")
-            val resolved = PointsLogic.resolveIsUserIntegral(
-                fieldMissingOrNull = !flagHas || flagNull,
-                presentValue = o?.optBoolean("isUserIntegral", false) ?: false
-            )
+            val fields = limitRuleFields(r.dataObj)
             val line = PointsLogic.limitRuleDiagLine(
-                PointsLogic.LimitRuleDiag(
+                PointsLogic.limitRuleDiag(
                     versionName = QiekjClient.VERSION_NAME,
                     code = r.code,
                     msg = r.msg,
-                    dataIsObject = o != null,
-                    dataKeys = o?.let { obj -> buildList { obj.keys().forEach { add(it) } } } ?: emptyList(),
-                    flagHas = flagHas,
-                    flagNull = flagNull,
-                    flagRawType = when {
-                        o == null -> "no-data"
-                        !flagHas -> "absent"
-                        flagNull -> "null"
-                        else -> flagRaw?.javaClass?.simpleName ?: "unknown"
-                    },
-                    flagRawValue = when {
-                        o == null || !flagHas -> ""
-                        flagNull -> "null"
-                        else -> flagRaw.toString()
-                    },
-                    integralTotalRaw = o?.takeIf { it.has("integralTotal") && !it.isNull("integralTotal") }
-                        ?.opt("integralTotal")?.toString() ?: "",
-                    minUsageCountRaw = o?.takeIf { it.has("minUsageCount") && !it.isNull("minUsageCount") }
-                        ?.opt("minUsageCount")?.toString() ?: "",
-                    resolvedIsUserIntegral = resolved
+                    fields = fields
                 )
             )
             Log.d(PointsLogic.DEDUCT_DIAG_TAG, line)
@@ -253,16 +242,12 @@ class QiekjPointsDataSource(
         logLimitRuleDiag(r)
         if (!r.isCodeOk) return PointsFetch(false, msg = errorMsg(r), code = r.code)
         val o = r.dataObj ?: return PointsFetch(false, msg = "抵扣规则数据为空", code = r.code)
-        val flagHas = o.has("isUserIntegral")
-        val flagNull = flagHas && o.isNull("isUserIntegral")
+        val fields = limitRuleFields(o)
         return PointsFetch(
             true,
             LimitRuleData(
                 integralTotal = o.optInt("integralTotal", 0),
-                isUserIntegral = PointsLogic.resolveIsUserIntegral(
-                    fieldMissingOrNull = !flagHas || flagNull,
-                    presentValue = o.optBoolean("isUserIntegral", false)
-                ),
+                isUserIntegral = PointsLogic.resolveIsUserIntegralFields(fields).resolved,
                 minUsageCount = o.optInt("minUsageCount", 0)
             ),
             code = r.code
