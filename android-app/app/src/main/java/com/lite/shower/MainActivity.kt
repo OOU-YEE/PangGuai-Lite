@@ -1044,6 +1044,7 @@ class MainActivity : AppCompatActivity() {
         settingsView.animate().cancel()
         settingsView.alpha = 1f
         settingsView.translationX = -containerWidthPx().toFloat()
+        router.cancelPendingExits()
         screenContainer.addView(settingsView, dragLayoutParams())
         settings.render(controller.state.value)
         prebuiltSettings = settings

@@ -23,6 +23,13 @@ class ScreenRouter(private val container: FrameLayout) {
     )
 
     private val stack = mutableListOf<Entry>()
+    /**
+     * 已从栈移除、正在 slideOut 退出动画中的一次性退出 View（身份集合，不变量：pendingExits ∩ stack = ∅）。
+     * 只跟踪生命周期：新视图入场前由 cancelPendingExits() 取消动画并立即移除，避免旧退出页与新页重叠残影。
+     * 退出 View 已被 blockSlidingTouches() 常驻屏蔽触摸且从不复位，禁止缓存/复用。
+     */
+    private val pendingExits: MutableSet<View> =
+        java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
     var onStackChanged: (() -> Unit)? = null
     var onChromeChanged: (() -> Unit)? = null
     private var revealGeneration: Int = 0
@@ -41,6 +48,7 @@ class ScreenRouter(private val container: FrameLayout) {
         if (stack.isEmpty()) {
             revealGeneration++
             stack.add(Entry(route, BASE_TAG, screen))
+            cancelPendingExits()
             container.addView(screen.rootView, matchParent())
             onStackChanged?.invoke()
             return
@@ -56,6 +64,7 @@ class ScreenRouter(private val container: FrameLayout) {
         val newView = screen.rootView
         newView.animate().cancel()
         newView.alpha = 0f
+        cancelPendingExits()
         container.addView(newView, 0, matchParent())
         newView.animate().alpha(1f).setDuration(FADE_MS).start()
         onStackChanged?.invoke()
@@ -67,6 +76,7 @@ class ScreenRouter(private val container: FrameLayout) {
         tag: String? = null,
         transition: NavTransition = NavTransition.SLIDE_RIGHT
     ) {
+        cancelPendingExits()
         revealGeneration++
         val view = screen.rootView
         val width = containerWidth()
@@ -94,6 +104,7 @@ class ScreenRouter(private val container: FrameLayout) {
             onStackChanged?.invoke()
             return
         }
+        cancelPendingExits()
         revealGeneration++
         old.screen.rootView.animate().cancel()
         old.screen.onDispose()
@@ -146,6 +157,7 @@ class ScreenRouter(private val container: FrameLayout) {
 
     /** 跟手完成 adoption：外部已把 view 拖到位，入栈但不再启动进入动画。 */
     fun adoptPush(route: AppRoute?, screen: Screen, tag: String?, transition: NavTransition) {
+        cancelPendingExits()
         revealGeneration++
         val view = screen.rootView
         view.animate().cancel()
@@ -191,15 +203,34 @@ class ScreenRouter(private val container: FrameLayout) {
         return true
     }
 
+    /**
+     * 取消尚未移除的退出动画并立即移除退出页，防止与新入场页重叠产生残影。
+     * 先快照并清空集合，再逐项取消动画与移除，故重入/迟到的 end action 因集合已清空而 no-op；
+     * 不调用 onDispose、不触发 onStackChanged/onChromeChanged、不触碰 revealGeneration。
+     */
+    fun cancelPendingExits() {
+        if (pendingExits.isEmpty()) return
+        val exits = pendingExits.toList()
+        pendingExits.clear()
+        exits.forEach { view ->
+            view.animate().cancel()
+            container.removeView(view)
+        }
+    }
+
     private fun containerWidth(): Int =
         if (container.width > 0) container.width else container.context.dp(DESIGN_WIDTH_DP)
 
     private fun slideOut(view: View, transition: NavTransition, width: Int) {
+        pendingExits.add(view)
         view.animate()
             .translationX(NavDirectionPolicy.slideExitOffsetPx(transition, width))
             .setDuration(SLIDE_MS)
             .setInterpolator(EASE_OUT_CUBIC)
-            .withEndAction { container.removeView(view) }
+            .withEndAction {
+                // 幂等闸门：仅当该退出页仍登记在集合中才移除；已被 cancelPendingExits() 等路径清理时 no-op。
+                if (pendingExits.remove(view)) container.removeView(view)
+            }
             .start()
     }
 
@@ -248,6 +279,7 @@ class ScreenRouter(private val container: FrameLayout) {
     }
 
     fun disposeAll() {
+        cancelPendingExits()
         revealGeneration++
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Screen, Boolean>())
         stack.forEach { entry -> if (seen.add(entry.screen)) entry.screen.onDispose() }
@@ -266,6 +298,7 @@ class ScreenRouter(private val container: FrameLayout) {
         view.animate().cancel()
         view.translationX = 0f
         view.alpha = 1f
+        cancelPendingExits()
         container.addView(view, matchParent())
         screen.onShown()
         screen.onRefresh()
