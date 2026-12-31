@@ -28,7 +28,7 @@
 - **设计系统单一数据源**：颜色 / 圆角 / 尺寸 / 字号集中在 `DesignTokens` + `ThemePalette`，业务页面零硬编码样式；公共组件（按钮 / 卡片 / 弹窗外壳 / 控制栏 / 积分组件 / 优惠券组件）先行，页面只做组合
 - **网络**：OkHttp 共享客户端，读路径白名单 + 写路径精确审批，Token 经 Android KeyStore 加密持久化、不回显明文
 - **本地计时**：`SystemClock.elapsedRealtime()` 基准，跨页面 / 进程恢复重算，不依赖服务端字段
-- **工程纪律**：关键文件 SHA-256 冻结基线、每轮 clean 五连门禁（stop / clean / assemble / lint / test）、JVM 单测 **346 项**、每轮变更附模拟器走查与真机实证记录
+- **工程纪律**：关键文件 SHA-256 冻结基线、每轮 clean 五连门禁（stop / clean / assemble / lint / test）、JVM 单测 **382 项**、每轮变更附模拟器走查与真机实证记录
 
 ## 构建
 
