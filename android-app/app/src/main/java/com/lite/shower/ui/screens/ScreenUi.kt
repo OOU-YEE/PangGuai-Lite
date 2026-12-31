@@ -12,6 +12,7 @@ import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.view.ViewCompat
 import androidx.core.widget.TextViewCompat
 import com.lite.shower.ui.components.SafeAreaInsets
+import com.lite.shower.ui.components.SafeAreaLogic
 import com.lite.shower.ui.theme.DesignTokens
 import com.lite.shower.ui.theme.ThemePalette
 import com.lite.shower.ui.theme.bindPalette
@@ -136,6 +137,29 @@ fun Context.buildPageScaffold(
     } else {
         bottomBar.visibility = View.GONE
         column.addView(bottomBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0))
+        // T9-2：无底部主按钮页滚动内容底部 nav 补偿（所有 bottomButton == null 页统一 base + navBottom；
+        // 旧系统 insets=0 → base 不变；有按钮页由 bottomBar 补偿，这里不注册以免双垫）。
+        val contentPadX = dp(DesignTokens.SPACING_PAGE_X)
+        val contentPadTop = dp(contentTopPaddingDp)
+        val contentBaseBottom = dp(contentBottomPaddingDp)
+        ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
+            // 整值重算四边，禁止 += 累加；原样 return insets，兄弟层仍需收到派发
+            v.setPadding(
+                contentPadX,
+                contentPadTop,
+                contentPadX,
+                SafeAreaLogic.contentBottomPaddingPx(contentBaseBottom, SafeAreaInsets.navBottomPx(insets))
+            )
+            insets
+        }
+        // 页面动态 addView / 重建时子 View 不会自动收到 insets，attach 时主动请求
+        content.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                ViewCompat.requestApplyInsets(v)
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {}
+        })
     }
 
     root.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

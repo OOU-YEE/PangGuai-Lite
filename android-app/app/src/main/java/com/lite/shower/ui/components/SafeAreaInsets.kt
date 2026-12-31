@@ -21,6 +21,14 @@ object SafeAreaLogic {
      */
     fun cutoutTopForApi(api: Int, displayCutoutTop: Int): Int =
         if (api >= 30) displayCutoutTop else 0
+
+    /**
+     * T9-2：无底部主按钮页（bottomButton == null）滚动内容的底部留白 = 页面自有底 padding + 导航栏 inset。
+     * 约束：nav=0（API 26–34 子 View 收不到 insets）时对非负 base 严格等于 base → 旧系统零变化；
+     * base 与 nav 各自先钳制非负（负 nav 视作 0、负 base 视作 0），避免减法导致留白缩水。
+     */
+    fun contentBottomPaddingPx(basePx: Int, navBottomPx: Int): Int =
+        maxOf(0, basePx) + bottomInsetPx(navBottomPx)
 }
 
 /**
